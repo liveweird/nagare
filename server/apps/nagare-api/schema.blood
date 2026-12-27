@@ -1,0 +1,52 @@
+/// The forward-only database schema. An applied migration is immutable.
+namespace nagare_api
+
+pub fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 1, name: "initial_board", up: INITIAL_BOARD }]
+}
+
+priv const INITIAL_BOARD: str = r#"
+CREATE TABLE projects (
+    id BIGSERIAL PRIMARY KEY,
+    slug VARCHAR(63) NOT NULL UNIQUE,
+    name VARCHAR(120) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE cards (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title VARCHAR(240) NOT NULL,
+    lane VARCHAR(100) NOT NULL DEFAULT 'General',
+    status VARCHAR(20) NOT NULL CHECK (status IN ('new', 'accepted', 'ready', 'in_progress', 'on_hold', 'releasing', 'done')),
+    rank BIGINT NOT NULL,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status_since TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX cards_board_order ON cards(project_id, status, rank, id);
+
+CREATE TABLE attention_requests (
+    id BIGSERIAL PRIMARY KEY,
+    card_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    question VARCHAR(4000) NOT NULL,
+    blocking BOOLEAN NOT NULL,
+    requested_by VARCHAR(10) NOT NULL CHECK (requested_by IN ('owner', 'agent')),
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    resolved_by VARCHAR(10) CHECK (resolved_by IN ('owner', 'agent')),
+    answer VARCHAR(4000),
+    resolved_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX one_open_attention_per_card ON attention_requests(card_id) WHERE resolved_at IS NULL;
+
+CREATE TABLE card_events (
+    id BIGSERIAL PRIMARY KEY,
+    card_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    kind VARCHAR(30) NOT NULL,
+    actor VARCHAR(10) NOT NULL CHECK (actor IN ('owner', 'agent')),
+    detail VARCHAR(4000) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX card_events_timeline ON card_events(card_id, id);
+"#

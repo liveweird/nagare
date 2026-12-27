@@ -1,0 +1,16 @@
+namespace nagare_api
+
+test "card text is meaningful and bounded" {
+    assert clean_single_line("  ship it  ", 20) == .Some("ship it")
+    assert clean_single_line("   ", 20) is .None
+    assert clean_single_line("too long", 4) is .None
+    assert clean_single_line("line\nbreak", 20) is .None
+    assert clean_single_line("żółć", 4) == .Some("żółć")
+}
+
+test "handoff messages can span lines and count Unicode characters" {
+    assert clean_message("  first line\n\tsecond line  ", 23) == .Some("first line\n\tsecond line")
+    assert clean_message("żółć\nflow", 9) == .Some("żółć\nflow")
+    assert clean_message("żółć\nflow", 8) is .None
+    assert clean_message("bad\u{1}control", 40) is .None
+}

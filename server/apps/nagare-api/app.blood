@@ -1,0 +1,78 @@
+/// The HTTP application shared by the browser gateway and MCP adapter.
+namespace nagare_api
+
+pub layer NagareApp(move routes: Vec<RouteSpec>, move owner_token: str, move agent_token: str, move agent_project: str): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..routes.len() { builder.add(routes[i].method, routes[i].path, i.to_u32())? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let response: http.Response = match routes.get_view(req.route_id().to_u64()) {
+            .Some(route) => try { dispatch(route, req, owner_token, agent_token, agent_project)? } catch {
+                e => server_error(error_name(e)),
+            },
+            .None => unmatched(req),
+        }
+        with_headers(move response)
+    }
+}
+
+priv fn dispatch(route: RouteSpec, req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if route.op == .Healthz { return healthz() }
+    if req.body_bytes().len() > 0 && media_type(req.header("Content-Type") ?? "") != "application/json" {
+        return http.problem(415, "The body must be application/json")
+    }
+    let .Some(principal) = authenticate(req, owner_token, agent_token, agent_project) else { return unauthorized() }
+    match route.op {
+        .Healthz => healthz(),
+        .ListProjects => list_projects(principal)?,
+        .CreateProject => create_project(principal, req)?,
+        .GetBoard => get_board(principal, req)?,
+        .CreateCard => create_card(principal, req)?,
+        .MoveCard => move_card_handler(principal, req)?,
+        .RequestAttention => request_attention_handler(principal, req)?,
+        .ResolveAttention => resolve_attention_handler(principal, req)?,
+    }
+}
+
+priv fn media_type(value: str) -> str {
+    let out = ""
+    for c in value.chars() {
+        if c == ';' { break }
+        std.text.push_char(mut out, std.text.lower_char(c))
+    }
+    std.text.trim(out).clone()
+}
+
+priv fn unmatched(req: http.Request) -> http.Response {
+    let .Some(plain) = http.unmatched_response(req) else { return http.problem(404, "No such resource") }
+    match plain.header("Allow") {
+        .Some(allow) => http.problem(405, "Method not allowed").with_header("Allow", allow),
+        .None => http.problem(404, "No such resource"),
+    }
+}
+
+priv fn with_headers(move response: http.Response) -> http.Response {
+    (move response)
+        .with_header("Cache-Control", "no-store")
+        .with_header("Cross-Origin-Opener-Policy", "same-origin")
+        .with_header("Cross-Origin-Resource-Policy", "same-origin")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+priv fn server_error(name: str) -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error error=${name}")
+    http.Response.status_problem(500)
+}
+
+priv fn error_name(error: sql.Error) -> str {
+    match error {
+        .Connection => "db_connection",
+        .Busy => "db_busy",
+        .Timeout => "db_timeout",
+        .MigrationMismatch { version } => "db_migration_mismatch_v${version}",
+        _ => "db_error",
+    }
+}

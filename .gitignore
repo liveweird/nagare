@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+**/node_modules/
+**/dist/
+**/coverage/
+**/.blood/
+build/
+test-results/
+playwright-report/
+/nagare.dump
+.DS_Store

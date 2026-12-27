@@ -1,0 +1,10 @@
+namespace nagare_api
+
+test "the owner controls workflow and an agent can only start ready work" {
+    assert may_move(.Owner, "new", "accepted")
+    assert may_move(.Owner, "done", "ready")
+    assert may_move(.Agent, "ready", "in_progress")
+    assert !may_move(.Agent, "new", "accepted")
+    assert !may_move(.Agent, "in_progress", "done")
+    assert !may_move(.Owner, "new", "unknown")
+}

@@ -1,0 +1,19 @@
+SHELL := /bin/sh
+NODE_IMAGE := node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+
+.PHONY: init up down check logs
+
+init:
+	@sh scripts/init-env.sh "$(NODE_IMAGE)"
+
+up:
+	docker compose up --build --wait
+
+down:
+	docker compose down
+
+check:
+	sh scripts/check.sh
+
+logs:
+	docker compose logs --tail=80 --follow

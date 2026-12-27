@@ -1,0 +1,58 @@
+/// Runtime settings. Error messages name variables but never repeat their values.
+namespace nagare_api
+
+pub struct Config {
+    pub database: sql.pg.PoolConfig,
+    pub owner_token: str,
+    pub agent_token: str,
+    pub agent_project: str,
+}
+
+pub enum ConfigResult { Ok(Config), Bad(Vec<str>) }
+
+pub fn load_config() -> ConfigResult needs { std.sys.Env } {
+    let problems: Vec<str> = []
+    let host = std.sys.Env.var("PGHOST") ?? "postgres"
+    let port = std.sys.Env.var("PGPORT") ?? "5432"
+    let database = std.sys.Env.var("PGDATABASE") ?? "nagare"
+    let user = std.sys.Env.var("PGUSER") ?? "nagare"
+    let password = std.sys.Env.var("PGPASSWORD") ?? ""
+    let owner_token = std.sys.Env.var("NAGARE_OWNER_TOKEN") ?? ""
+    let agent_token = std.sys.Env.var("NAGARE_AGENT_TOKEN") ?? ""
+    let agent_project = std.sys.Env.var("NAGARE_AGENT_PROJECT") ?? ""
+    if password.len() == 0 { problems.push("PGPASSWORD must be set") }
+    if owner_token.len() < 16 { problems.push("NAGARE_OWNER_TOKEN must contain at least 16 bytes") }
+    if agent_token.len() < 16 { problems.push("NAGARE_AGENT_TOKEN must contain at least 16 bytes") }
+    if owner_token == agent_token { problems.push("NAGARE_OWNER_TOKEN and NAGARE_AGENT_TOKEN must differ") }
+    if !valid_slug(agent_project) { problems.push("NAGARE_AGENT_PROJECT must be a lowercase project slug") }
+    // Compose supplies credentials generated for this private database. Keeping each component in
+    // a separate variable prevents a connection URL from being exposed in process listings.
+    let url = "postgresql://${user}:${password}@${host}:${port}/${database}"
+    let parsed: Result<pg.Config, pg.Error> = try pg.Config.from_url(url)
+    let .Ok(pg_config) = parsed else {
+        problems.push("The PostgreSQL settings are invalid")
+        return .Bad(move problems)
+    }
+    pg_config.connect_timeout_ms = 2_000
+    pg_config.application_name = "nagare"
+    pg_config.options = std.text.concat(pg_config.options, " -c statement_timeout=5000 -c lock_timeout=2000")
+    if problems.len() > 0 { return .Bad(move problems) }
+    .Ok(Config {
+        database: sql.pg.PoolConfig.from_pg(pg_config), owner_token: owner_token.clone(),
+        agent_token: agent_token.clone(), agent_project: agent_project.clone(),
+    })
+}
+
+pub fn valid_slug(value: str) -> bool {
+    if value.len() == 0 || value.len() > 48 { return false }
+    let bytes: [u8] = value
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let letter = b >= 97u8 && b <= 122u8
+        let digit = b >= 48u8 && b <= 57u8
+        if !letter && !digit && b != 45u8 { return false }
+        if (i == 0 || i + 1 == bytes.len()) && b == 45u8 { return false }
+        if i > 0 && b == 45u8 && bytes[i - 1] == 45u8 { return false }
+    }
+    true
+}

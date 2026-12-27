@@ -1,0 +1,31 @@
+namespace nagare_api
+
+pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+    provide { std.sys.Host } {
+        match load_config() {
+            .Bad(problems) => refuse(problems)?,
+            .Ok(config) => {
+                provide { sql.pg.Open(config.database), NagareApp(route_table(), config.owner_token.clone(), config.agent_token.clone(), config.agent_project.clone()) } {
+                    serve(config.agent_project)?
+                }
+            },
+        }
+    }
+}
+
+priv fn serve(agent_project: str) needs { http.App, sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+    let applied = sql.migrate(migrations())?
+    std.sys.Stdio.eprintln("level=info migrations_applied=${applied}")
+    bootstrap_project(agent_project, now_ms())?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let listener = http.listen_on(http.ANY_ADDR, 8080)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Stdio.eprintln("level=info listening_on_port=8080")
+    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+}
+
+priv fn refuse(problems: [str]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for problem in problems { std.sys.Stdio.eprintln("level=error startup=\"${problem}\"") }
+    fail std.sys.io(std.sys.IoKind.Invalid, "startup")
+}

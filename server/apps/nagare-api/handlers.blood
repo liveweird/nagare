@@ -1,0 +1,132 @@
+namespace nagare_api
+
+@derive(std.Json)
+priv struct HealthResponse { status: str }
+
+@derive(std.Json)
+priv struct ProjectRequest { slug: str, name: str }
+
+@derive(std.Json)
+priv struct CardCreateRequest { title: str, lane: Option<str> }
+
+@derive(std.Json)
+priv struct MoveRequest {
+    status: str,
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+    @std.Json(rename: "beforeCardId") before_card_id: Option<str>,
+}
+
+@derive(std.Json)
+priv struct AttentionRequest {
+    question: str,
+    blocking: bool,
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+}
+
+@derive(std.Json)
+priv struct ResolveRequest {
+    answer: str,
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+}
+
+pub fn healthz() -> http.Response { http.Response.json(200, HealthResponse { status: "ok" }) }
+
+pub fn list_projects(principal: Principal) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let rows = projects_for(principal)?
+    let projects: Vec<ProjectResponse> = []
+    for row in rows { projects.push(ProjectResponse { slug: row.slug.clone(), name: row.name.clone() }) }
+    http.Response.json(200, ProjectListResponse { projects })
+}
+
+pub fn create_project(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can create projects") }
+    let .Some(body) = json_body<ProjectRequest>(req) else { return bad_request("The body must contain slug and name") }
+    if !valid_slug(body.slug) { return bad_request("The project slug is invalid") }
+    let .Some(name) = clean_single_line(body.name, 100) else { return bad_request("The project name must contain 1 to 100 characters on one line") }
+    match add_project(body.slug, name, now_ms())? {
+        .Added(row) => http.Response.json(201, ProjectResponse { slug: row.slug.clone(), name: row.name.clone() }),
+        .Taken => conflict("project-slug-taken", "A project already uses this slug"),
+    }
+}
+
+pub fn get_board(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(rows) = board_cards(project)? else { return not_found("No such project") }
+    let cards: Vec<CardResponse> = []
+    for row in rows { cards.push(card_response(row)) }
+    http.Response.json(200, BoardResponse { cards })
+}
+
+pub fn create_card(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(body) = json_body<CardCreateRequest>(req) else { return bad_request("The body must contain a title and optional lane") }
+    let .Some(title) = clean_single_line(body.title, 200) else { return bad_request("The title must contain 1 to 200 characters on one line") }
+    let lane_given = body.lane ?? "General"
+    let .Some(lane) = clean_single_line(lane_given, 80) else { return bad_request("The lane must contain 1 to 80 characters on one line") }
+    match add_card(project, title, lane, principal.actor, now_ms())? {
+        .Added(row) => http.Response.json(201, card_response(row)),
+        .ProjectMissing => not_found("No such project"),
+    }
+}
+
+pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<MoveRequest>(req) else { return bad_request("The body must contain status and expectedVersion") }
+    if !valid_status(body.status) || body.expected_version < 1 { return bad_request("The status or expectedVersion is invalid") }
+    let before: Option<i64> = match body.before_card_id {
+        .Some(text) => {
+            let parsed: u64 = try { std.text.parse_u64(text)? } catch {
+                std.Malformed { .. } => return bad_request("beforeCardId is invalid"),
+                std.Overflow => return bad_request("beforeCardId is invalid"),
+            }
+            if parsed == 0 || parsed > 9_223_372_036_854_775_807u64 { return bad_request("beforeCardId is invalid") }
+            .Some(parsed.to_i64())
+        },
+        .None => .None,
+    }
+    match move_card(project, id, body.status, body.expected_version, before, principal.actor, now_ms())? {
+        .Moved(row) => http.Response.json(200, card_response(row)),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .BeforeMissing => conflict("placement-changed", "The destination card is not in the requested status"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+        .Refused => forbidden("The agent can only move a Ready card to In Progress"),
+    }
+}
+
+pub fn request_attention_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<AttentionRequest>(req) else { return bad_request("The body must contain question, blocking and expectedVersion") }
+    let .Some(question) = clean_message(body.question, 4000) else { return bad_request("The question must contain 1 to 4000 characters") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    attention_response(request_attention(project, id, question, body.blocking, body.expected_version, principal.actor, now_ms())?)
+}
+
+pub fn resolve_attention_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can resolve an attention request") }
+    let project = req.param(0) ?? ""
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<ResolveRequest>(req) else { return bad_request("The body must contain answer and expectedVersion") }
+    let .Some(answer) = clean_message(body.answer, 4000) else { return bad_request("The answer must contain 1 to 4000 characters") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    attention_response(resolve_attention(project, id, answer, body.expected_version, now_ms())?)
+}
+
+priv fn attention_response(outcome: AttentionChange) -> http.Response {
+    match outcome {
+        .Changed(row) => http.Response.json(200, card_response(row)),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+        .AlreadyOpen => conflict("attention-already-open", "The card already has an open attention request"),
+        .NoneOpen => conflict("attention-not-open", "The card has no open attention request"),
+    }
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }

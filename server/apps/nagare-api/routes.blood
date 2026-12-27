@@ -1,0 +1,19 @@
+namespace nagare_api
+
+@derive(Copy, Eq, Show)
+pub enum Op { Healthz, ListProjects, CreateProject, GetBoard, CreateCard, MoveCard, RequestAttention, ResolveAttention }
+
+pub struct RouteSpec { pub op: Op, pub method: http.Method, pub path: str }
+
+pub fn route_table() -> Vec<RouteSpec> {
+    [
+        RouteSpec { op: .Healthz, method: .Get, path: "/healthz" },
+        RouteSpec { op: .ListProjects, method: .Get, path: "/api/v1/projects" },
+        RouteSpec { op: .CreateProject, method: .Post, path: "/api/v1/projects" },
+        RouteSpec { op: .GetBoard, method: .Get, path: "/api/v1/projects/{project}/board" },
+        RouteSpec { op: .CreateCard, method: .Post, path: "/api/v1/projects/{project}/cards" },
+        RouteSpec { op: .MoveCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/move" },
+        RouteSpec { op: .RequestAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention" },
+        RouteSpec { op: .ResolveAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention/resolve" },
+    ]
+}

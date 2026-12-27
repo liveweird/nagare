@@ -1,0 +1,261 @@
+openapi: 3.1.0
+info:
+  title: Nagare API
+  version: 0.1.0
+  description: Board and handoff operations shared by the browser and the MCP adapter.
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      operationId: checkHealth
+      security: []
+      responses:
+        '200':
+          description: The service is ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { const: ok }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects:
+    get:
+      operationId: listProjects
+      responses:
+        '200':
+          description: Projects accessible to the caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                properties:
+                  projects:
+                    type: array
+                    items: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createProject
+      description: Requires the owner credential.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Project' }
+      responses:
+        '201':
+          description: Project created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/board:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: getBoard
+      responses:
+        '200':
+          description: Project cards. Rank is meaningful within each status across lanes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cards]
+                properties:
+                  cards:
+                    type: array
+                    items: { $ref: '#/components/schemas/Card' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: createCard
+      description: Creates a new card at the end of New.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { $ref: '#/components/schemas/Title' }
+                lane: { $ref: '#/components/schemas/Lane' }
+      responses:
+        '201':
+          description: Card created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/move:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: moveCard
+      description: Moves a card before the given card in the destination status, or to the end of that status. An agent can start a Ready card. The owner can move or reorder any card.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, expectedVersion]
+              properties:
+                status: { $ref: '#/components/schemas/Status' }
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                beforeCardId: { $ref: '#/components/schemas/CardId' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/attention:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: requestAttention
+      description: Records an open request on the card. Only one request per card can be open at a time.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question, blocking, expectedVersion]
+              properties:
+                question: { $ref: '#/components/schemas/Message' }
+                blocking: { type: boolean }
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/attention/resolve:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: resolveAttention
+      description: Records the owner's answer and clears the open request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer, expectedVersion]
+              properties:
+                answer: { $ref: '#/components/schemas/Message' }
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  parameters:
+    Project:
+      name: project
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ProjectSlug' }
+    Card:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/CardId' }
+  responses:
+    Card:
+      description: Updated card.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Card' }
+    Problem:
+      description: Request rejected. A conflict indicates the card or requested placement changed, or the operation is invalid for its current state.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    ProjectSlug:
+      type: string
+      pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+      maxLength: 48
+    Project:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: { $ref: '#/components/schemas/ProjectSlug' }
+        name: { type: string, minLength: 1, maxLength: 100 }
+    CardId:
+      type: string
+      minLength: 1
+    Title:
+      type: string
+      minLength: 1
+      maxLength: 200
+    Lane:
+      type: string
+      minLength: 1
+      maxLength: 80
+      default: General
+    Message:
+      type: string
+      minLength: 1
+      maxLength: 4000
+    Version:
+      type: integer
+      minimum: 1
+    Status:
+      type: string
+      enum: [new, accepted, ready, in_progress, on_hold, releasing, done]
+    Attention:
+      type: object
+      required: [question, blocking, requestedBy]
+      properties:
+        question: { $ref: '#/components/schemas/Message' }
+        blocking: { type: boolean }
+        requestedBy: { enum: [owner, agent] }
+    Card:
+      type: object
+      required: [id, title, lane, status, rank, version, statusSince, updatedAt, attention]
+      properties:
+        id: { $ref: '#/components/schemas/CardId' }
+        title: { $ref: '#/components/schemas/Title' }
+        lane: { $ref: '#/components/schemas/Lane' }
+        status: { $ref: '#/components/schemas/Status' }
+        rank: { type: integer }
+        version: { $ref: '#/components/schemas/Version' }
+        statusSince:
+          type: string
+          format: date-time
+          description: When the current workflow status began.
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the card was last changed.
+        attention:
+          anyOf:
+            - $ref: '#/components/schemas/Attention'
+            - type: 'null'
+        lastAnswer:
+          anyOf:
+            - $ref: '#/components/schemas/Message'
+            - type: 'null'
+    Problem:
+      type: object
+      required: [title, status]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }

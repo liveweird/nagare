@@ -1,0 +1,12 @@
+namespace nagare_api
+
+test "project slugs are canonical and bounded" {
+    assert valid_slug("aleph")
+    assert valid_slug("release-4")
+    assert !valid_slug("")
+    assert !valid_slug("Release-4")
+    assert !valid_slug("-release")
+    assert !valid_slug("release-")
+    assert !valid_slug("release--4")
+    assert !valid_slug("release_4")
+}

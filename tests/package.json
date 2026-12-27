@@ -1,0 +1,16 @@
+{
+  "name": "nagare-checks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test contract.test.mjs",
+    "test:browser": "playwright test board.spec.mjs --workers=1 --output=/tmp/nagare-playwright",
+    "test:persistence": "node persistence.mjs"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "13.1.1",
+    "@playwright/test": "1.66.1",
+    "ajv": "8.21.0",
+    "ajv-formats": "3.0.1"
+  }
+}

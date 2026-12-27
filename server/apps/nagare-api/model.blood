@@ -1,0 +1,90 @@
+namespace nagare_api
+
+@derive(Copy, Eq, Show)
+pub enum Actor { Owner, Agent }
+
+pub struct Principal {
+    pub actor: Actor,
+    /// Only agents are scoped to one project.
+    pub project: Option<str>,
+}
+
+@derive(std.Json)
+pub struct ProjectResponse { pub slug: str, pub name: str }
+
+@derive(std.Json)
+pub struct ProjectListResponse { pub projects: Vec<ProjectResponse> }
+
+@derive(std.Json)
+pub struct AttentionResponse {
+    pub question: str,
+    pub blocking: bool,
+    @std.Json(rename: "requestedBy") pub requested_by: str,
+}
+
+@derive(std.Json)
+pub struct CardResponse {
+    pub id: str,
+    pub title: str,
+    pub lane: str,
+    pub status: str,
+    pub rank: i64,
+    pub version: i64,
+    @std.Json(rename: "statusSince") pub status_since: str,
+    @std.Json(rename: "updatedAt") pub updated_at: str,
+    pub attention: Option<AttentionResponse>,
+    @std.Json(rename: "lastAnswer") pub last_answer: Option<str>,
+}
+
+@derive(std.Json)
+pub struct BoardResponse { pub cards: Vec<CardResponse> }
+
+@derive(sql.Row)
+pub struct ProjectRow { pub id: i64, pub slug: str, pub name: str }
+
+@derive(sql.Row)
+pub struct CardRow {
+    pub id: i64,
+    pub title: str,
+    pub lane: str,
+    pub status: str,
+    pub rank: i64,
+    pub version: i64,
+    pub status_since: str,
+    pub updated_at: str,
+    pub question: Option<str>,
+    pub blocking: Option<bool>,
+    pub requested_by: Option<str>,
+    pub last_answer: Option<str>,
+}
+
+pub fn actor_name(actor: Actor) -> str {
+    match actor { .Owner => "owner", .Agent => "agent" }
+}
+
+pub fn card_response(row: CardRow) -> CardResponse {
+    let attention: Option<AttentionResponse> = match row.question {
+        .Some(question) => .Some(AttentionResponse {
+            question: question.clone(), blocking: row.blocking ?? false,
+            requested_by: row.requested_by.clone() ?? "owner",
+        }),
+        .None => .None,
+    }
+    CardResponse {
+        id: "${row.id}", title: row.title.clone(), lane: row.lane.clone(), status: row.status.clone(),
+        rank: row.rank, version: row.version, status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
+        last_answer: row.last_answer.clone(),
+    }
+}
+
+pub fn valid_status(status: str) -> bool {
+    status == "new" || status == "accepted" || status == "ready" || status == "in_progress" ||
+        status == "on_hold" || status == "releasing" || status == "done"
+}
+
+pub fn may_move(actor: Actor, from: str, to: str) -> bool {
+    match actor {
+        .Owner => valid_status(to),
+        .Agent => from == "ready" && to == "in_progress",
+    }
+}

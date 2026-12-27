@@ -1,0 +1,52 @@
+namespace nagare_api
+
+pub fn json_body<T: std.Json>(req: http.Request) -> Option<T> {
+    let decoded: T = try { std.json.decode_bytes<T>(req.body_bytes())? } catch { std.json.Bad { .. } => return .None }
+    .Some(move decoded)
+}
+
+pub fn bad_request(detail: str) -> http.Response { http.problem(400, detail) }
+pub fn not_found(detail: str) -> http.Response { http.problem(404, detail) }
+
+pub fn conflict(kind: str, detail: str) -> http.Response {
+    http.Response.problem_json(409, http.ProblemDetails {
+        kind: "urn:nagare:problem:${kind}", title: "Conflict", status: .Some(409), detail: detail.clone(),
+    })
+}
+
+pub fn card_id(req: http.Request) -> Option<i64> {
+    let text = req.param(1) ?? ""
+    if text.len() == 0 || std.text.starts_with(text, "+") || (text.len() > 1 && std.text.starts_with(text, "0")) { return .None }
+    let id: u64 = try { std.text.parse_u64(text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    if id == 0 || id > 9_223_372_036_854_775_807u64 { .None } else { .Some(id.to_i64()) }
+}
+
+pub fn clean_single_line(value: str, max_chars: u64) -> Option<str> {
+    let text = std.text.trim(value).clone()
+    if text.len() == 0 { return .None }
+    let count: u64 = 0
+    for c in text.chars() {
+        if c < ' ' || c == '\u{7f}' { return .None }
+        count = count + 1
+        if count > max_chars { return .None }
+    }
+    .Some(text)
+}
+
+/// A comment can span lines and contain tabs. Other control characters remain invalid because they
+/// are invisible in the board and can make logs or exported text misleading.
+pub fn clean_message(value: str, max_chars: u64) -> Option<str> {
+    let text = std.text.trim(value).clone()
+    if text.len() == 0 { return .None }
+    let count: u64 = 0
+    for c in text.chars() {
+        let permitted_space = c == '\n' || c == '\r' || c == '\t'
+        if (c < ' ' && !permitted_space) || c == '\u{7f}' { return .None }
+        count = count + 1
+        if count > max_chars { return .None }
+    }
+    .Some(text)
+}

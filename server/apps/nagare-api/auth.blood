@@ -1,0 +1,27 @@
+namespace nagare_api
+
+pub fn authenticate(req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> Option<Principal> {
+    let .Some(token) = req.bearer() else { return .None }
+    if token_matches(token, owner_token) { return .Some(Principal { actor: .Owner, project: .None }) }
+    if token_matches(token, agent_token) { return .Some(Principal { actor: .Agent, project: .Some(agent_project.clone()) }) }
+    .None
+}
+
+priv fn token_matches(given: str, expected: str) -> bool {
+    let a: [u8] = given
+    let b: [u8] = expected
+    std.crypto.ct_eq(a, b)
+}
+
+pub fn unauthorized() -> http.Response {
+    http.problem(401, "A valid Nagare bearer token is required").with_header("WWW-Authenticate", "Bearer")
+}
+
+pub fn forbidden(detail: str) -> http.Response { http.problem(403, detail) }
+
+pub fn may_access(principal: Principal, project: str) -> bool {
+    match principal.actor {
+        .Owner => true,
+        .Agent => principal.project is .Some(scope) && scope == project,
+    }
+}

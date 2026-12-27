@@ -1,0 +1,18 @@
+services:
+  gateway:
+    ports: !reset []
+
+  check:
+    build:
+      context: .
+      target: integration
+    network_mode: service:gateway
+    environment:
+      NAGARE_OWNER_TOKEN: ${NAGARE_OWNER_TOKEN}
+      NAGARE_AGENT_TOKEN: ${NAGARE_AGENT_TOKEN}
+      NAGARE_AGENT_PROJECT: ${NAGARE_AGENT_PROJECT}
+    shm_size: 256m
+    init: true
+    depends_on:
+      gateway:
+        condition: service_healthy
