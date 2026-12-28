@@ -21,6 +21,8 @@ Back up the database before upgrading. Run `make up` with the newer code to appl
 
 Choose **Import Markdown** from a project board to preview an existing checklist before adding its new cards. Open a card to edit its description and tags, read or add comments, and handle questions in **Needs you**. Archive completed cards from their details, and use **Archive** on the project board to read their history or restore them.
 
+Open the **Owner** menu and choose **Appearance** to set **System**, **Light**, or **Dark**. Nagare remembers the choice in this browser.
+
 ## Connect an agent
 
 Use the Streamable HTTP endpoint `http://127.0.0.1:8076/mcp`. Send the value of `NAGARE_AGENT_TOKEN` from `.env` as `Authorization: Bearer …`. The supplied credential is scoped to the project named by `NAGARE_AGENT_PROJECT`. A client running elsewhere needs a separate deployment with an appropriate access boundary.

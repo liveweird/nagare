@@ -310,3 +310,80 @@ test("Markdown preview is read-only and confirmation updates another live board"
     await expect(observer.getByRole("button", { name: "Open Publish old help", exact: true })).toHaveCount(0);
     await observer.close();
 });
+
+test("appearance follows the system, supports overrides, and survives a reload", async ({ page, request }) => {
+    const lightCanvas = "rgb(243, 246, 247)";
+    const darkCanvas = "rgb(16, 25, 30)";
+    const cardTitle = "Check appearance with card details open";
+    const created = await request.post(cardsUrl, {
+        headers: ownerHeaders,
+        data: { title: cardTitle, lane: "Quality" },
+    });
+    expect(created.status()).toBe(201);
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await openOwnerBoard(page);
+    const canvas = page.locator("body");
+    await expect(canvas).toHaveCSS("background-color", darkCanvas);
+    await page.getByRole("button", { name: project, exact: true }).click();
+    await page.getByRole("button", { name: "Open " + cardTitle, exact: true }).click();
+    const details = page.getByRole("complementary", { name: "Card details: " + cardTitle });
+    const ownerMenu = page.getByLabel("Owner details", { exact: true });
+    const appearance = page.getByRole("combobox", { name: "Appearance", exact: true });
+
+    await ownerMenu.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(appearance).toBeFocused();
+    await appearance.click({ trial: true });
+    await expect(appearance).toHaveValue("system");
+    await appearance.selectOption("light");
+    await expect(canvas).toHaveCSS("background-color", lightCanvas);
+    await expect(details).toBeVisible();
+    await expect(details).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await appearance.selectOption("dark");
+    await expect(canvas).toHaveCSS("background-color", darkCanvas);
+    await expect(details).toBeVisible();
+    await expect(details).toHaveCSS("background-color", "rgb(23, 35, 41)");
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(canvas).toHaveCSS("background-color", darkCanvas);
+
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.reload();
+    await expect(page.getByLabel("Owner token")).toBeVisible();
+    await expect(canvas).toHaveCSS("background-color", darkCanvas);
+    await openOwnerBoard(page);
+    await ownerMenu.click();
+    await expect(appearance).toHaveValue("dark");
+
+    await appearance.selectOption("system");
+    await expect(canvas).toHaveCSS("background-color", lightCanvas);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(canvas).toHaveCSS("background-color", darkCanvas);
+});
+
+test("appearance stays active on the page when browser storage is blocked", async ({ page }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(window, "localStorage", {
+            get() { throw new DOMException("Storage is unavailable", "SecurityError"); },
+        });
+    });
+    await page.emulateMedia({ colorScheme: "light" });
+    await openOwnerBoard(page);
+    const ownerMenu = page.getByLabel("Owner details", { exact: true });
+    const appearance = page.getByRole("combobox", { name: "Appearance", exact: true });
+    const canvas = page.locator("body");
+    await ownerMenu.click();
+    await appearance.selectOption("dark");
+    await expect(canvas).toHaveCSS("background-color", "rgb(16, 25, 30)");
+
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page.getByLabel("Owner token").fill(owner);
+    await page.getByRole("button", { name: "Open Nagare" }).click();
+    await ownerMenu.click();
+    await expect(appearance).toHaveValue("dark");
+    await expect(canvas).toHaveCSS("background-color", "rgb(16, 25, 30)");
+});
