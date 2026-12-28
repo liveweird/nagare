@@ -1,6 +1,19 @@
 #!/bin/sh
 set -eu
 
+check_local_subnet=${NAGARE_CHECK_LOCAL_SUBNET-}
+check_private_subnet=${NAGARE_CHECK_PRIVATE_SUBNET-}
+use_network_override=false
+
+if [ "${NAGARE_CHECK_LOCAL_SUBNET+x}" = x ] || [ "${NAGARE_CHECK_PRIVATE_SUBNET+x}" = x ]; then
+    if [ -z "$check_local_subnet" ] || [ -z "$check_private_subnet" ]; then
+        echo "NAGARE_CHECK_LOCAL_SUBNET and NAGARE_CHECK_PRIVATE_SUBNET must be set together to non-empty values" >&2
+        exit 2
+    fi
+    use_network_override=true
+    export NAGARE_CHECK_LOCAL_SUBNET NAGARE_CHECK_PRIVATE_SUBNET
+fi
+
 for target in blood-check edge-check web-check; do
     docker build --target "$target" .
 done
@@ -9,6 +22,9 @@ env_file=$(mktemp)
 isolated_project="nagare-check-$$"
 
 compose() {
+    if [ "$use_network_override" = true ]; then
+        set -- -f compose.check-network.yaml "$@"
+    fi
     docker compose --env-file "$env_file" --project-name "$isolated_project" \
         -f compose.yaml -f compose.check.yaml "$@"
 }

@@ -1,0 +1,9 @@
+networks:
+  local:
+    ipam:
+      config:
+        - subnet: ${NAGARE_CHECK_LOCAL_SUBNET:?Set both Nagare check subnets}
+  private:
+    ipam:
+      config:
+        - subnet: ${NAGARE_CHECK_PRIVATE_SUBNET:?Set both Nagare check subnets}
