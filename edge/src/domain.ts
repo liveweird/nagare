@@ -25,6 +25,10 @@ export interface Card {
   id: string;
   title: string;
   lane: string;
+  description: string;
+  tags: string[];
+  commentCount: number;
+  archivedAt: string | null;
   status: CardStatus;
   rank: number;
   version: number;
@@ -32,6 +36,23 @@ export interface Card {
   updatedAt?: string;
   attention: AttentionRequest | null;
   lastAnswer?: string | null;
+}
+
+export interface Comment {
+  id: string;
+  body: string;
+  author: "owner" | "agent";
+  createdAt: string;
+}
+
+export interface CommentsResponse {
+  comments: Comment[];
+  nextBefore: string | null;
+}
+
+export interface AddCommentResponse {
+  comment: Comment;
+  card: Card;
 }
 
 export interface ProjectsResponse {

@@ -13,9 +13,7 @@ const listener = app.listen(port, "0.0.0.0", () => {
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
-    listener.close(() => {
-      void close().finally(() => process.exit(0));
-    });
+    void close().finally(() => listener.close(() => process.exit(0)));
   });
 }
 

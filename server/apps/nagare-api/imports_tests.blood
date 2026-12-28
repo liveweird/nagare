@@ -1,0 +1,94 @@
+namespace nagare_api
+
+test "markdown import tracks headings checkboxes duplicates and source lines" {
+    let parsed = parse_markdown_import("\u{feff}# Backend\r\n- Ship API\r\n- [ ] Add tests\r\n- [x] Old task\r\n- Ship API")?
+    assert parsed.candidates == [
+        ImportCandidate { line: 2, title: "Ship API", lane: "Backend" },
+        ImportCandidate { line: 3, title: "Add tests", lane: "Backend" },
+    ]
+    assert parsed.skipped == [
+        ImportSkipped { line: 4, reason: "completed" },
+        ImportSkipped { line: 5, reason: "duplicate-source" },
+    ]
+}
+
+test "markdown import excludes code and resets an invalid lane" {
+    let parsed = parse_markdown_import("- General task\n```\n- hidden\n```\n####### invalid\n- no stale lane\n## UI\n    - indented\n* visible")?
+    assert parsed.candidates == [
+        ImportCandidate { line: 1, title: "General task", lane: "General" },
+        ImportCandidate { line: 9, title: "visible", lane: "UI" },
+    ]
+    assert parsed.skipped == [
+        ImportSkipped { line: 3, reason: "code-block" },
+        ImportSkipped { line: 5, reason: "invalid-lane" },
+        ImportSkipped { line: 6, reason: "invalid-lane" },
+        ImportSkipped { line: 8, reason: "code-block" },
+    ]
+}
+
+test "markdown import reports malformed and non-task lines" {
+    let parsed = parse_markdown_import("prose\n---\n- [maybe] unclear\n- [ ]\n+ good")?
+    assert parsed.candidates == [
+        ImportCandidate { line: 3, title: "[maybe] unclear", lane: "General" },
+        ImportCandidate { line: 5, title: "good", lane: "General" },
+    ]
+    assert parsed.skipped == [
+        ImportSkipped { line: 1, reason: "not-a-task" },
+        ImportSkipped { line: 2, reason: "not-a-task" },
+        ImportSkipped { line: 4, reason: "invalid-title" },
+    ]
+}
+
+test "markdown import enforces source limits" {
+    assert parse_markdown_import(std.text.repeat("x", 16_385)) is .Err(.SourceTooLarge)
+    assert parse_markdown_import(std.text.repeat("x\n", 501)) is .Err(.TooManyLines)
+    let source = ""
+    for i in 0..51 { std.text.push(mut source, "- Task ${i}\n") }
+    assert parse_markdown_import(source) is .Err(.TooManyCandidates)
+    assert parse_markdown_import("- bad\u{0}source") is .Err(.InvalidSource)
+}
+
+test "active cards are filtered without letting archived history affect source parsing" {
+    let parsed = parse_markdown_import("- existing\n- new")?
+    let preview = filter_active_import(parsed, [ActiveCardKeyRow { title: "existing", lane: "General" }])
+    assert preview.candidates == [ImportCandidate { line: 2, title: "new", lane: "General" }]
+    assert preview.skipped == [ImportSkipped { line: 1, reason: "already-active" }]
+}
+
+test "fences require a closing delimiter at least as long as their opener" {
+    let parsed = parse_markdown_import("````\n- hidden one\n```\n  - hidden two\n````\n- visible")?
+    assert parsed.candidates == [ImportCandidate { line: 6, title: "visible", lane: "General" }]
+    assert parsed.skipped == [
+        ImportSkipped { line: 2, reason: "code-block" },
+        ImportSkipped { line: 4, reason: "code-block" },
+    ]
+}
+
+test "inline brackets remain literal while checkbox-like syntax is validated" {
+    let parsed = parse_markdown_import("# Docs ###\n- [Guide](https://example.test)\n- [XML guide](https://example.test)\n- [x](reference)\n- [y] unclear\n- [ ]bad\n- [x")?
+    assert parsed.candidates == [
+        ImportCandidate { line: 2, title: "[Guide](https://example.test)", lane: "Docs" },
+        ImportCandidate { line: 3, title: "[XML guide](https://example.test)", lane: "Docs" },
+        ImportCandidate { line: 4, title: "[x](reference)", lane: "Docs" },
+    ]
+    assert parsed.skipped == [
+        ImportSkipped { line: 5, reason: "malformed-checkbox" },
+        ImportSkipped { line: 6, reason: "malformed-checkbox" },
+        ImportSkipped { line: 7, reason: "malformed-checkbox" },
+    ]
+}
+
+test "hash-prefixed prose is not an invalid heading and does not reset the lane" {
+    let parsed = parse_markdown_import("## Backend\n#tag\n- stays backend")?
+    assert parsed.candidates == [ImportCandidate { line: 3, title: "stays backend", lane: "Backend" }]
+    assert parsed.skipped == [ImportSkipped { line: 2, reason: "not-a-task" }]
+}
+
+test "all-hash ATX content is an invalid empty lane" {
+    let parsed = parse_markdown_import("# #\n- no lane")?
+    assert parsed.candidates == []
+    assert parsed.skipped == [
+        ImportSkipped { line: 1, reason: "invalid-lane" },
+        ImportSkipped { line: 2, reason: "invalid-lane" },
+    ]
+}

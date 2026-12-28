@@ -1,9 +1,16 @@
-import type { Board, Card, Project, Status } from "./types";
+import type { Board, Card, CardComment, CommentsPage, ImportCandidate, ImportPreview, Project, Status } from "./types";
 
 interface ProblemDetails {
   detail?: string;
   title?: string;
 }
+
+export type BoardEvent =
+  | { type: "ready" }
+  | { type: "projects" }
+  | { type: "board"; project: string };
+
+const MAX_EVENT_BUFFER = 64 * 1024;
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -23,20 +30,52 @@ export class NagareApi {
         ...init?.headers,
       },
     });
-    if (!response.ok) {
-      let problem: ProblemDetails | undefined;
-      try {
-        problem = await response.json() as ProblemDetails;
-      } catch {
-        // A proxy failure may not have a JSON body.
-      }
-      throw new ApiError(problem?.detail ?? problem?.title ?? `Request failed (${response.status})`, response.status);
-    }
+    if (!response.ok) throw await apiError(response);
     return response.json() as Promise<T>;
   }
 
   async listProjects(): Promise<Project[]> {
     return (await this.request<{ projects: Project[] }>("/api/v1/projects")).projects;
+  }
+
+  async listenForEvents(signal: AbortSignal, receive: (event: BoardEvent) => void | Promise<void>): Promise<void> {
+    const response = await fetch("/api/v1/events", {
+      headers: { Authorization: `Bearer ${this.token}`, Accept: "text/event-stream" },
+      signal,
+    });
+    if (!response.ok) throw await apiError(response);
+    if (!response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
+      throw new Error("The live update endpoint returned an unexpected content type");
+    }
+    if (!response.body) throw new Error("The live update stream returned no body");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        let boundary = eventBoundary(buffer);
+        while (boundary) {
+          const frame = buffer.slice(0, boundary.index);
+          if (frame.length > MAX_EVENT_BUFFER) throw new Error("The live update stream sent an oversized event");
+          buffer = buffer.slice(boundary.index + boundary.length);
+          const event = parseEvent(frame);
+          if (event) await receive(event);
+          boundary = eventBoundary(buffer);
+        }
+        if (buffer.length > MAX_EVENT_BUFFER) throw new Error("The live update stream sent an oversized event");
+        if (done) return;
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // The fetch may already have aborted the reader.
+      }
+      reader.releaseLock();
+    }
   }
 
   createProject(input: Project): Promise<Project> {
@@ -47,8 +86,59 @@ export class NagareApi {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/board`);
   }
 
+  archive(project: string): Promise<Board> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`);
+  }
+
   createCard(project: string, input: { title: string; lane?: string }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards`, { method: "POST", body: JSON.stringify(input) });
+  }
+
+  previewMarkdownImport(project: string, source: string): Promise<ImportPreview> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/imports/markdown/preview`, {
+      method: "POST",
+      body: JSON.stringify({ source }),
+    });
+  }
+
+  importMarkdown(project: string, input: { source: string; expectedCandidates: ImportCandidate[]; requestId: string }): Promise<{ requestId: string; cardIds: string[] }> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/imports/markdown`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateCardDetails(project: string, cardId: string, input: { description: string; tags: string[]; expectedVersion: number }): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/details`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  comments(project: string, cardId: string, before?: string): Promise<CommentsPage> {
+    const path = `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/comments`;
+    return this.request(before ? `${path}?before=${encodeURIComponent(before)}` : path);
+  }
+
+  addComment(project: string, cardId: string, body: string, requestId: string): Promise<{ comment: CardComment; card: Card }> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body, requestId }),
+    });
+  }
+
+  archiveCard(project: string, card: Card): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ expectedVersion: card.version }),
+    });
+  }
+
+  restoreCard(project: string, card: Card): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ expectedVersion: card.version }),
+    });
   }
 
   moveCard(project: string, card: Card, status: Status, beforeCardId?: string): Promise<Card> {
@@ -70,5 +160,44 @@ export class NagareApi {
       method: "POST",
       body: JSON.stringify({ answer, expectedVersion: card.version }),
     });
+  }
+}
+
+async function apiError(response: Response): Promise<ApiError> {
+  let problem: ProblemDetails | undefined;
+  try {
+    problem = await response.json() as ProblemDetails;
+  } catch {
+    // A proxy failure may not have a JSON body.
+  }
+  return new ApiError(problem?.detail ?? problem?.title ?? `Request failed (${response.status})`, response.status);
+}
+
+function eventBoundary(buffer: string): { index: number; length: number } | null {
+  const match = /\r?\n\r?\n/.exec(buffer);
+  return match ? { index: match.index, length: match[0].length } : null;
+}
+
+function parseEvent(frame: string): BoardEvent | null {
+  let type = "message";
+  const data: string[] = [];
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith(":")) continue;
+    const separator = line.indexOf(":");
+    const field = separator < 0 ? line : line.slice(0, separator);
+    const value = separator < 0 ? "" : line.slice(separator + 1).replace(/^ /, "");
+    if (field === "event") type = value;
+    if (field === "data") data.push(value);
+  }
+  if (type === "ready" || type === "projects") return { type };
+  if (type !== "board") return null;
+  try {
+    const parsed: unknown = JSON.parse(data.join("\n"));
+    const project = typeof parsed === "object" && parsed !== null && "project" in parsed
+      ? (parsed as { project?: unknown }).project
+      : undefined;
+    return typeof project === "string" && project !== "" ? { type: "board", project } : null;
+  } catch {
+    return null;
   }
 }

@@ -3,6 +3,7 @@ import test from "node:test";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { connectMcp } from "./mcp-client.mjs";
 
 const origin = "http://127.0.0.1:8080";
 const owner = process.env.NAGARE_OWNER_TOKEN;
@@ -10,13 +11,17 @@ const agent = process.env.NAGARE_AGENT_TOKEN;
 const project = process.env.NAGARE_AGENT_PROJECT;
 const projectPath = "/api/v1/projects/{project}";
 const cardPath = projectPath + "/cards/{id}";
+const commentsPath = cardPath + "/comments";
+const markdownImportPath = projectPath + "/imports/markdown";
 
 const contract = await SwaggerParser.validate("/app/openapi/nagare.yaml");
 const validator = new Ajv2020({ allErrors: true });
 addFormats(validator);
 
-async function call(method, route, { token, status = 200, params = {}, body } = {}) {
+async function call(method, route, { token, status = 200, params = {}, query = {}, body } = {}) {
     const path = route.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
+    const url = new URL(path, origin);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
     const headers = token ? { Authorization: "Bearer " + token } : {};
     const operation = contract.paths[route][method.toLowerCase()];
 
@@ -26,7 +31,7 @@ async function call(method, route, { token, status = 200, params = {}, body } = 
         headers["Content-Type"] = "application/json";
     }
 
-    const response = await fetch(origin + path, {
+    const response = await fetch(url, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -40,6 +45,36 @@ async function call(method, route, { token, status = 200, params = {}, body } = 
     const described = operation.responses[status] ?? operation.responses.default;
     assert.ok(validator.validate(described.content[mediaType].schema, data), validator.errorsText() + " for " + text);
     return data;
+}
+
+async function openEvents(t, token) {
+    const abort = new AbortController();
+    t.after(() => abort.abort());
+    const response = await fetch(origin + "/api/v1/events", {
+        headers: { Authorization: "Bearer " + token, Accept: "text/event-stream" },
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type")?.split(";")[0], "text/event-stream");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    return async function nextEvent() {
+        for (;;) {
+            const boundary = buffer.indexOf("\n\n");
+            if (boundary < 0) {
+                const { done, value } = await reader.read();
+                assert.equal(done, false, "SSE disconnected before the expected event");
+                buffer = (buffer + value).replaceAll("\r\n", "\n");
+                continue;
+            }
+            const lines = buffer.slice(0, boundary).split("\n");
+            buffer = buffer.slice(boundary + 2);
+            const type = lines.find((line) => line.startsWith("event:"))?.slice(6).trim();
+            if (!type) continue;
+            const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+            return { type, data: JSON.parse(data) };
+        }
+    };
 }
 
 test("project scope, rank, simultaneous claims, and owner handoff", async () => {
@@ -64,6 +99,9 @@ test("project scope, rank, simultaneous claims, and owner handoff", async () => 
     });
     assert.equal(created.status, "new");
     assert.equal(created.attention, null);
+    assert.equal(created.description, "");
+    assert.deepEqual(created.tags, []);
+    assert.equal(created.archivedAt, null);
 
     const reordered = await call("POST", cardPath + "/move", {
         token: owner,
@@ -111,88 +149,414 @@ test("project scope, rank, simultaneous claims, and owner handoff", async () => 
     assert.equal(resolved.attention, null);
     assert.equal(resolved.status, "in_progress");
     assert.equal(resolved.lastAnswer, answer.answer);
+
+    const details = { description: "Review the migration checklist.\nKeep this answer with the card.", tags: ["database", "release"] };
+    await call("POST", cardPath + "/details", {
+        token: agent, status: 403, params: { project: other.slug, id: created.id },
+        body: { ...details, expectedVersion: resolved.version },
+    });
+    await call("POST", cardPath + "/details", {
+        token: owner, status: 400, params: cardParams,
+        body: { ...details, tags: ["database", " database "], expectedVersion: resolved.version },
+    });
+    const edit = (token) => fetch(origin + "/api/v1/projects/" + project + "/cards/" + resolved.id + "/details", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ ...details, expectedVersion: resolved.version }),
+        signal: AbortSignal.timeout(10_000),
+    });
+    const edits = await Promise.all([edit(owner), edit(agent)]);
+    assert.deepEqual(edits.map((response) => response.status).sort(), [200, 409]);
+    const updated = await edits.find((response) => response.ok).json();
+    const conflict = await edits.find((response) => !response.ok).json();
+    assert.ok(validator.validate(contract.components.schemas.Card, updated), validator.errorsText());
+    assert.equal(conflict.type, "urn:nagare:problem:stale-card");
+    assert.deepEqual({ description: updated.description, tags: updated.tags }, details);
+    assert.equal(updated.version, resolved.version + 1);
+    for (const field of ["status", "statusSince", "rank", "attention", "lastAnswer"]) {
+        assert.deepEqual(updated[field], resolved[field], field);
+    }
 });
 
-test("MCP agent discovers tools and creates a card visible in the board API", async () => {
-    let protocol = "2025-11-25";
-    let session;
-    async function rpc(message, token = agent) {
-        const response = await fetch(origin + "/mcp", {
-            method: "POST",
-            headers: {
-                Authorization: "Bearer " + token,
-                "Content-Type": "application/json",
-                Accept: "application/json, text/event-stream",
-                "MCP-Protocol-Version": protocol,
-                ...(session ? { "Mcp-Session-Id": session } : {}),
-            },
-            body: JSON.stringify({ jsonrpc: "2.0", ...message }),
-            signal: AbortSignal.timeout(10_000),
-        });
-        if (message.id === undefined) {
-            assert.equal(response.status, 202);
-            return;
+test("board events cover successful HTTP writes within the caller's scope", async (t) => {
+    await call("GET", "/api/v1/events", { status: 401 });
+    const ownerEvent = await openEvents(t, owner);
+    const agentEvent = await openEvents(t, agent);
+    assert.deepEqual(await ownerEvent(), { type: "ready", data: {} });
+    assert.deepEqual(await agentEvent(), { type: "ready", data: {} });
+
+    const privateProject = { slug: "owner-events-check", name: "Owner events check" };
+    await call("POST", "/api/v1/projects", { token: owner, status: 201, body: privateProject });
+    assert.deepEqual(await ownerEvent(), { type: "projects", data: {} });
+
+    const privateCard = await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project: privateProject.slug }, body: { title: "Owner-only board change" },
+    });
+    assert.deepEqual(await ownerEvent(), { type: "board", data: { project: privateProject.slug } });
+
+    await call("POST", cardPath + "/move", {
+        token: owner, status: 409, params: { project: privateProject.slug, id: privateCard.id },
+        body: { status: "ready", expectedVersion: privateCard.version + 1 },
+    });
+    await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project }, body: { title: "Shared board change" },
+    });
+    const shared = { type: "board", data: { project } };
+    assert.deepEqual(await ownerEvent(), shared, "the rejected write must not send a board event");
+    assert.deepEqual(await agentEvent(), shared, "the scoped agent must not receive private project events");
+});
+
+test("ordinary comments paginate and retry without changing the Ready claim version", async () => {
+    const card = await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project }, body: { title: "Follow the release discussion" },
+    });
+    const params = { project, id: card.id };
+    const ready = await call("POST", cardPath + "/move", {
+        token: owner, params, body: { status: "ready", expectedVersion: card.version },
+    });
+    assert.equal(ready.commentCount, 0);
+    assert.deepEqual(await call("GET", commentsPath, { token: agent, params }), { comments: [], nextBefore: null });
+
+    const sharedRequestId = "discussion-opening";
+    const [ownerPost, agentPost] = await Promise.all([
+        call("POST", commentsPath, { token: owner, status: 201, params, body: { body: "Check the release notes.", requestId: sharedRequestId } }),
+        call("POST", commentsPath, { token: agent, status: 201, params, body: { body: "The notes are ready.\nSee the migration section.", requestId: sharedRequestId } }),
+    ]);
+    assert.equal(ownerPost.comment.author, "owner");
+    assert.equal(agentPost.comment.author, "agent");
+    assert.notEqual(ownerPost.comment.id, agentPost.comment.id);
+    for (const result of [ownerPost, agentPost]) {
+        for (const field of ["version", "status", "statusSince", "rank", "attention", "lastAnswer"]) {
+            assert.deepEqual(result.card[field], ready[field], field);
         }
-        const body = await response.text();
-        assert.equal(response.status, 200, body);
-        session ??= response.headers.get("mcp-session-id");
-        const messageData = response.headers.get("content-type")?.includes("text/event-stream")
-            ? body.split("\n").find((line) => line.startsWith("data:")).slice(5).trim()
-            : body;
-        const data = JSON.parse(messageData);
-        assert.equal(data.id, message.id);
-        assert.equal(data.error, undefined, messageData);
-        return data.result;
     }
 
-    const init = await rpc({
-        id: 1,
-        method: "initialize",
-        params: { protocolVersion: protocol, capabilities: {}, clientInfo: { name: "nagare-check", version: "0.1" } },
+    const retry = await call("POST", commentsPath, {
+        token: owner, params, body: { body: "  Check the release notes.  ", requestId: sharedRequestId },
     });
-    protocol = init.protocolVersion;
-    await rpc({ method: "notifications/initialized" });
+    assert.deepEqual(retry.comment, ownerPost.comment);
+    assert.equal(retry.card.commentCount, 2);
+    await call("POST", commentsPath, {
+        token: owner, status: 409, params, body: { body: "Different content", requestId: sharedRequestId },
+    });
+    await call("GET", commentsPath, { token: agent, status: 403, params: { ...params, project: "different-project" } });
+    await call("POST", commentsPath, {
+        token: agent, status: 403, params: { ...params, project: "different-project" }, body: { body: "Outside project", requestId: "outside" },
+    });
+    await call("GET", commentsPath, { token: owner, status: 400, params, query: { before: "0" } });
+
+    const claimed = await call("POST", cardPath + "/move", {
+        token: agent, params, body: { status: "in_progress", expectedVersion: ready.version },
+    });
+    assert.equal(claimed.commentCount, 2);
+    assert.equal(claimed.version, ready.version + 1);
+
+    for (let index = 0; index < 49; index += 1) {
+        await call("POST", commentsPath, {
+            token: owner, status: 201, params, body: { body: `Release follow-up ${index + 1}`, requestId: `follow-up-${index + 1}` },
+        });
+    }
+    const latest = await call("GET", commentsPath, { token: agent, params });
+    assert.equal(latest.comments.length, 50);
+    assert.equal(latest.comments[0].body, "Release follow-up 49");
+    assert.equal(latest.nextBefore, latest.comments.at(-1).id);
+    const older = await call("GET", commentsPath, { token: agent, params, query: { before: latest.nextBefore } });
+    assert.equal(older.comments.length, 1);
+    assert.equal(older.nextBefore, null);
+    const ordered = [...latest.comments, ...older.comments].map((comment) => BigInt(comment.id));
+    assert.ok(ordered.every((id, index) => index === 0 || id < ordered[index - 1]));
+    const board = await call("GET", projectPath + "/board", { token: owner, params: { project } });
+    assert.equal(board.cards.find((item) => item.id === card.id).commentCount, 51);
+});
+
+test("the owner archives and restores a completed card with its history and saved rank", async (t) => {
+    const archivedTitle = "Archive persists after recreation";
+    const card = await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project },
+        body: { title: archivedTitle, description: "Keep the completed work readable.", tags: ["historical"] },
+    });
+    const params = { project, id: card.id };
+    const archivePath = cardPath + "/archive";
+    const restorePath = cardPath + "/restore";
+    await call("POST", archivePath, { token: owner, status: 409, params, body: { expectedVersion: card.version } });
+    const done = await call("POST", cardPath + "/move", {
+        token: owner, params, body: { status: "done", expectedVersion: card.version },
+    });
+    const commented = await call("POST", commentsPath, {
+        token: agent, status: 201, params,
+        body: { body: "Preserve this discussion in the archive.", requestId: "archival-history" },
+    });
+    const questioned = await call("POST", cardPath + "/attention", {
+        token: agent, params, body: { question: "Can this be archived?", blocking: true, expectedVersion: done.version },
+    });
+    await call("POST", archivePath, { token: owner, status: 409, params, body: { expectedVersion: questioned.version } });
+    const readyToArchive = await call("POST", cardPath + "/attention/resolve", {
+        token: owner, params, body: { answer: "Yes, the work is complete.", expectedVersion: questioned.version },
+    });
+    const ownerEvent = await openEvents(t, owner);
+    assert.deepEqual(await ownerEvent(), { type: "ready", data: {} });
+    await call("GET", projectPath + "/archive", { token: agent, status: 403, params: { project } });
+    await call("POST", archivePath, { token: agent, status: 403, params, body: { expectedVersion: readyToArchive.version } });
+    await call("POST", archivePath, { token: owner, status: 409, params, body: { expectedVersion: readyToArchive.version - 1 } });
+    const archived = await call("POST", archivePath, { token: owner, params, body: { expectedVersion: readyToArchive.version } });
+    assert.deepEqual(await ownerEvent(), { type: "board", data: { project } });
+    assert.ok(archived.archivedAt);
+    assert.equal(archived.version, readyToArchive.version + 1);
+    for (const field of ["status", "statusSince", "rank", "description", "tags", "commentCount", "attention", "lastAnswer"]) {
+        assert.deepEqual(archived[field], readyToArchive[field], field);
+    }
+
+    const active = await call("GET", projectPath + "/board", { token: agent, params: { project } });
+    assert.ok(!active.cards.some((item) => item.id === card.id));
+    const archive = await call("GET", projectPath + "/archive", { token: owner, params: { project } });
+    assert.ok(archive.cards.some((item) => item.id === card.id));
+    const history = await call("GET", commentsPath, { token: owner, params });
+    assert.deepEqual(history.comments, [commented.comment]);
+    const repeated = await call("POST", commentsPath, {
+        token: agent, params, body: { body: commented.comment.body, requestId: "archival-history" },
+    });
+    assert.equal(repeated.comment.id, commented.comment.id);
+    assert.ok(repeated.card.archivedAt);
+    await call("POST", commentsPath, {
+        token: owner, status: 409, params, body: { body: "Cannot append to archived work", requestId: "after-archive" },
+    });
+    await call("POST", cardPath + "/details", {
+        token: owner, status: 404, params, body: { description: "Read-only work", tags: [], expectedVersion: archived.version },
+    });
+
+    const next = await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project }, body: { title: "Complete a different card while the original is archived" },
+    });
+    const nextDone = await call("POST", cardPath + "/move", {
+        token: owner, params: { project, id: next.id }, body: { status: "done", expectedVersion: next.version },
+    });
+    assert.equal(nextDone.rank, archived.rank);
+    const restored = await call("POST", restorePath, { token: owner, params, body: { expectedVersion: archived.version } });
+    assert.equal(restored.archivedAt, null);
+    assert.equal(restored.version, archived.version + 1);
+    assert.equal(restored.statusSince, archived.statusSince);
+    assert.equal(restored.rank, archived.rank);
+    const afterRestore = await call("GET", projectPath + "/board", { token: owner, params: { project } });
+    const shifted = afterRestore.cards.find((item) => item.id === next.id);
+    assert.equal(shifted.rank, nextDone.rank + 1);
+    assert.equal(shifted.version, nextDone.version);
+    await call("POST", archivePath, { token: owner, params, body: { expectedVersion: restored.version } });
+});
+
+test("the owner previews and atomically confirms an unchanged Markdown backlog", async (t) => {
+    const slug = "markdown-pilot-check";
+    const params = { project: slug };
+    await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug, name: "Markdown pilot check" } });
+
+    const releaseNotes = { title: "Write the deployment notes", lane: "Delivery" };
+    const releaseGuide = { title: "Validate the release guide 📎", lane: "Adoption" };
+    const moveNotes = { title: "Move existing backlog notes", lane: "Adoption" };
+    const add = (body) => call("POST", projectPath + "/cards", { token: owner, status: 201, params, body });
+    const board = () => call("GET", projectPath + "/board", { token: owner, params });
+    async function archive(card) {
+        const cardParams = { ...params, id: card.id };
+        const done = await call("POST", cardPath + "/move", {
+            token: owner, params: cardParams, body: { status: "done", expectedVersion: card.version },
+        });
+        await call("POST", cardPath + "/archive", { token: owner, params: cardParams, body: { expectedVersion: done.version } });
+    }
+    const alreadyActive = await add(releaseNotes);
+    await archive(await add(releaseGuide));
+
+    const source = [
+        "This backlog already tracks deployment.", "", "# Delivery",
+        "- [ ] Write the deployment notes", "- [x] Already shipped", "- Write the deployment notes",
+        "````md", "- [ ] Keep code examples off the board", "```", "- A shorter fence does not close the block", "````", "## Adoption ##",
+        "+ [ ] Validate the release guide 📎", "* Move existing backlog notes", "    - Indented code", "- - -",
+    ].join("\r\n");
+    const previewPath = markdownImportPath + "/preview";
+    const preview = (text = source) => call("POST", previewPath, { token: owner, params, body: { source: text } });
+    await call("POST", previewPath, { token: agent, status: 403, params: { project }, body: { source } });
+    await call("POST", previewPath, {
+        token: owner, status: 400, params, body: { source: Array.from({ length: 51 }, (_, index) => `- Task ${index + 1}`).join("\n") },
+    });
+    await call("POST", previewPath, { token: owner, status: 400, params, body: { source: "é".repeat(9000) } });
+    await call("POST", previewPath, { token: owner, status: 400, params, body: { source: "- Embedded\u0000control" } });
+    const empty = await fetch(`${origin}/api/v1/projects/${slug}/imports/markdown`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "- [x] Already complete", expectedCandidates: [], requestId: "empty-confirm" }),
+        signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(empty.status, 400);
+    await empty.arrayBuffer();
+    const literalTitle = "[Guide](https://example.test/guide)";
+    const inline = await preview(`# Reference #\n- ${literalTitle}`);
+    assert.deepEqual(inline.candidates, [{ line: 2, title: literalTitle, lane: "Reference" }]);
+
+    const first = await preview();
+    assert.deepEqual(first.candidates, [{ line: 13, ...releaseGuide }, { line: 14, ...moveNotes }]);
+    for (const skipped of [
+        { line: 1, reason: "not-a-task" }, { line: 4, reason: "already-active" }, { line: 5, reason: "completed" },
+        { line: 6, reason: "duplicate-source" }, { line: 8, reason: "code-block" }, { line: 10, reason: "code-block" },
+    ]) assert.ok(first.skipped.some((entry) => entry.line === skipped.line && entry.reason === skipped.reason), JSON.stringify(first.skipped));
+    assert.deepEqual((await board()).cards.map((entry) => entry.id), [alreadyActive.id]);
+
+    const newDuplicate = await add(releaseGuide);
+    const stale = await call("POST", markdownImportPath, {
+        token: owner, status: 409, params, body: { source, expectedCandidates: first.candidates, requestId: "stale-added-duplicate" },
+    });
+    assert.equal(stale.type, "urn:nagare:problem:preview-changed");
+    assert.deepEqual((await board()).cards.map((entry) => entry.id), [alreadyActive.id, newDuplicate.id]);
+
+    const second = await preview();
+    assert.deepEqual(second.candidates, [{ line: 14, ...moveNotes }]);
+    await archive(alreadyActive);
+    await call("POST", markdownImportPath, {
+        token: owner, status: 409, params, body: { source, expectedCandidates: second.candidates, requestId: "stale-removed-duplicate" },
+    });
+    assert.deepEqual((await board()).cards.map((entry) => entry.id), [newDuplicate.id]);
+
+    const fresh = await preview();
+    assert.deepEqual(fresh.candidates, [{ line: 4, ...releaseNotes }, { line: 14, ...moveNotes }]);
+    const payload = { source, expectedCandidates: fresh.candidates, requestId: "confirmed-import" };
+    await call("POST", markdownImportPath, { token: agent, status: 403, params: { project }, body: payload });
+    const ownerEvent = await openEvents(t, owner);
+    assert.deepEqual(await ownerEvent(), { type: "ready", data: {} });
+    const importOnce = () => fetch(`${origin}/api/v1/projects/${slug}/imports/markdown`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10_000),
+    });
+    const confirmations = await Promise.all([importOnce(), importOnce()]);
+    assert.deepEqual(confirmations.map((response) => response.status).sort(), [200, 201]);
+    const [receipt, retry] = await Promise.all(confirmations.map((response) => response.json()));
+    assert.ok(validator.validate(contract.components.schemas.MarkdownReceipt, receipt), validator.errorsText());
+    assert.deepEqual(receipt, retry);
+    assert.deepEqual(await ownerEvent(), { type: "board", data: { project: slug } });
+    const imported = (await board()).cards.filter((entry) => receipt.cardIds.includes(entry.id));
+    assert.deepEqual(imported.map((entry) => entry.id), receipt.cardIds);
+    assert.deepEqual(imported.map(({ title, lane }) => ({ title, lane })), [releaseNotes, moveNotes]);
+    assert.deepEqual(imported.map((entry) => entry.rank), [newDuplicate.rank + 1, newDuplicate.rank + 2]);
+    for (const entry of imported) {
+        assert.equal(entry.status, "new");
+        assert.equal(entry.version, 1);
+        assert.equal(entry.description, "");
+        assert.deepEqual(entry.tags, []);
+        assert.equal(entry.archivedAt, null);
+        assert.equal(entry.commentCount, 0);
+        assert.equal(entry.attention, null);
+    }
+
+    const wrongSource = await call("POST", markdownImportPath, {
+        token: owner, status: 409, params, body: { ...payload, source: source + "\n" },
+    });
+    assert.equal(wrongSource.type, "urn:nagare:problem:import-request-conflict");
+    await archive(imported[0]);
+    assert.deepEqual(await call("POST", markdownImportPath, { token: owner, params, body: payload }), receipt);
+
+    const restartSource = "# Migration\n- [ ] Verify the import receipt after restart";
+    const restartPreview = await preview(restartSource);
+    await call("POST", markdownImportPath, {
+        token: owner, status: 201, params,
+        body: { source: restartSource, expectedCandidates: restartPreview.candidates, requestId: "persistence-receipt" },
+    });
+});
+
+test("MCP writes notify the browser stream and use the same board API", async (t) => {
+    const ownerEvent = await openEvents(t, owner);
+    assert.deepEqual(await ownerEvent(), { type: "ready", data: {} });
+    const changed = { type: "board", data: { project } };
+
+    const rpc = await connectMcp(origin, agent);
     const list = await rpc({ id: 2, method: "tools/list" });
     assert.ok(list.tools.some((tool) => tool.name === "create_card"));
     const created = await rpc({
         id: 3,
         method: "tools/call",
-        params: { name: "create_card", arguments: { project, title: "Card registered over MCP" } },
+        params: {
+            name: "create_card",
+            arguments: { project, title: "Card registered over MCP", description: "Open the migration guide 📋.", tags: ["MCP", "docs"] },
+        },
     });
     assert.notEqual(created.isError, true, JSON.stringify(created));
+    assert.deepEqual(await ownerEvent(), changed);
     const { cards } = await call("GET", projectPath + "/board", { token: owner, params: { project } });
     const card = cards.find((item) => item.title === "Card registered over MCP");
     assert.ok(card);
+    assert.equal(card.description, "Open the migration guide 📋.");
+    assert.deepEqual(card.tags, ["MCP", "docs"]);
+    const params = { project, id: card.id };
+    const ready = await call("POST", cardPath + "/move", {
+        token: owner, params, body: { status: "ready", expectedVersion: card.version },
+    });
+    assert.deepEqual(await ownerEvent(), changed);
+    const started = await rpc({
+        id: 4,
+        method: "tools/call",
+        params: { name: "start_card", arguments: { project, cardId: card.id, expectedVersion: ready.version } },
+    });
+    assert.notEqual(started.isError, true, JSON.stringify(started));
+    assert.deepEqual(await ownerEvent(), changed);
+
     const question = "Which project should own this?";
     const attention = await rpc({
-        id: 4,
+        id: 5,
         method: "tools/call",
         params: {
             name: "request_attention",
-            arguments: { project, cardId: card.id, question, blocking: false, expectedVersion: card.version },
+            arguments: { project, cardId: card.id, question, blocking: false, expectedVersion: started.structuredContent.version },
         },
     });
     assert.notEqual(attention.isError, true, JSON.stringify(attention));
-    const attentionParams = { project, id: card.id };
+    assert.deepEqual(await ownerEvent(), changed);
     const { cards: withQuestion } = await call("GET", projectPath + "/board", { token: owner, params: { project } });
     const questioned = withQuestion.find((item) => item.id === card.id);
     assert.equal(questioned.attention.question, question);
     const answer = "Keep it in this project.";
-    await call("POST", cardPath + "/attention/resolve", {
-        token: owner, params: attentionParams, body: { answer, expectedVersion: questioned.version },
+    const resolved = await call("POST", cardPath + "/attention/resolve", {
+        token: owner, params, body: { answer, expectedVersion: questioned.version },
     });
+    assert.deepEqual(await ownerEvent(), changed);
+    const cleared = await rpc({
+        id: 6,
+        method: "tools/call",
+        params: {
+            name: "update_card_details",
+            arguments: { project, cardId: card.id, description: "", tags: [], expectedVersion: resolved.version },
+        },
+    });
+    assert.notEqual(cleared.isError, true, JSON.stringify(cleared));
+    assert.deepEqual(await ownerEvent(), changed);
     const listed = await rpc({
-        id: 5,
+        id: 7,
         method: "tools/call",
         params: { name: "list_cards", arguments: { project } },
     });
     assert.notEqual(listed.isError, true, JSON.stringify(listed));
-    assert.equal(listed.structuredContent.cards.find((item) => item.id === card.id).lastAnswer, answer);
+    const listedCard = listed.structuredContent.cards.find((item) => item.id === card.id);
+    assert.equal(listedCard.lastAnswer, answer);
+    assert.equal(listedCard.description, "");
+    assert.deepEqual(listedCard.tags, []);
+
+    const posted = await rpc({
+        id: 8,
+        method: "tools/call",
+        params: { name: "add_comment", arguments: { project, cardId: card.id, body: "Saved the follow-up context.", requestId: "mcp-follow-up" } },
+    });
+    assert.notEqual(posted.isError, true, JSON.stringify(posted));
+    assert.deepEqual(await ownerEvent(), changed);
+    assert.equal(posted.structuredContent.card.version, listedCard.version);
+    const comments = await rpc({
+        id: 9,
+        method: "tools/call",
+        params: { name: "list_comments", arguments: { project, cardId: card.id } },
+    });
+    assert.notEqual(comments.isError, true, JSON.stringify(comments));
+    assert.deepEqual(comments.structuredContent, { comments: [posted.structuredContent.comment], nextBefore: null });
 });
 
 test("gateway rejects a browser request from another origin", async () => {
-    const response = await fetch(origin + "/api/v1/projects", {
-        headers: { Origin: "https://example.invalid", Authorization: "Bearer " + owner },
-    });
-    assert.equal(response.status, 403);
+    for (const path of ["/api/v1/projects", "/api/v1/events"]) {
+        const response = await fetch(origin + path, {
+            headers: { Origin: "https://example.invalid", Authorization: "Bearer " + owner },
+        });
+        assert.equal(response.status, 403);
+    }
 });

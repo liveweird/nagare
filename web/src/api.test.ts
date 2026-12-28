@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, NagareApi } from "./api";
-import { compactAge } from "./App";
+import { compactAge, mergeExistingCard, mergeLocalCard, reconcileBoard } from "./App";
 import type { Card } from "./types";
 
-const card: Card = { id: "c1", title: "Ship it", lane: "Milestone 1", status: "ready", rank: 10, version: 3, attention: null };
+const card: Card = {
+  id: "c1", title: "Ship it", lane: "Milestone 1", status: "ready", rank: 10, version: 3,
+  description: "Release the current build.", tags: ["release"], attention: null, commentCount: 2,
+};
 
 describe("NagareApi", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -22,6 +25,169 @@ describe("NagareApi", () => {
   it("surfaces problem detail errors", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "This card changed" }), { status: 409 })));
     await expect(new NagareApi("owner-secret").moveCard("aleph", card, "done")).rejects.toEqual(new ApiError("This card changed", 409));
+  });
+
+  it("replaces card details against the editor's original version", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...card, version: 4, description: "Updated", tags: ["release", "urgent"] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetch);
+
+    await new NagareApi("owner-secret").updateCardDetails("aleph", card.id, {
+      description: "Updated",
+      tags: ["release", "urgent"],
+      expectedVersion: 3,
+    });
+
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/c1/details", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ description: "Updated", tags: ["release", "urgent"], expectedVersion: 3 }),
+    }));
+  });
+
+  it("loads a comment page and appends with an idempotency request ID", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ comments: [], nextBefore: null }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        comment: { id: "m1", body: "Ready to ship", author: "owner", createdAt: "2026-12-28T07:00:00Z" },
+        card: { ...card, commentCount: 3 },
+      }), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const api = new NagareApi("owner-secret");
+
+    await api.comments("a/b", "card one", "m/50");
+    await api.addComment("a/b", "card one", "Ready to ship", "request.1");
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/cards/card%20one/comments?before=m%2F50", expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/cards/card%20one/comments", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ body: "Ready to ship", requestId: "request.1" }),
+    }));
+  });
+
+  it("loads archived cards and sends optimistic versions for archive transitions", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ cards: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...card, archivedAt: "2026-12-28T08:00:00Z" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...card, archivedAt: null }), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const api = new NagareApi("owner-secret");
+
+    await api.archive("a/b");
+    await api.archiveCard("a/b", card);
+    await api.restoreCard("a/b", card);
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/archive", expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/cards/c1/archive", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ expectedVersion: 3 }),
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(3, "/api/v1/projects/a%2Fb/cards/c1/restore", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ expectedVersion: 3 }),
+    }));
+  });
+
+  it("previews and commits a Markdown import with an idempotency receipt", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ candidates: [], skipped: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ requestId: "import.1", cardIds: ["c2"] }), { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    const api = new NagareApi("owner-secret");
+
+    await api.previewMarkdownImport("a/b", "- [ ] Ship");
+    const expectedCandidates = [{ line: 1, title: "Ship", lane: "General" }];
+    await api.importMarkdown("a/b", { source: "- [ ] Ship", expectedCandidates, requestId: "import.1" });
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/imports/markdown/preview", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ source: "- [ ] Ship" }),
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/imports/markdown", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ source: "- [ ] Ship", expectedCandidates, requestId: "import.1" }),
+    }));
+  });
+
+  it("parses fragmented CRLF event streams and sends the token in a header", async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      "event: ready\r",
+      "\ndata: {}\r\n\r",
+      "\n: heartbeat\r\n\r\nevent: board\r\ndata: {\"project\":\"aleph\"}\r\n\r\n",
+      "event: ignored\ndata: {}\n\nevent: projects\ndata: {}\n\n",
+    ];
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
+    const fetch = vi.fn().mockResolvedValue(new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    vi.stubGlobal("fetch", fetch);
+    const events: unknown[] = [];
+
+    await new NagareApi("owner-secret").listenForEvents(new AbortController().signal, (event) => { events.push(event); });
+
+    expect(events).toEqual([{ type: "ready" }, { type: "board", project: "aleph" }, { type: "projects" }]);
+    expect(fetch).toHaveBeenCalledWith("/api/v1/events", expect.objectContaining({
+      headers: { Authorization: "Bearer owner-secret", Accept: "text/event-stream" },
+    }));
+  });
+
+  it("cancels a stream that exceeds the event buffer limit", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("x".repeat(65 * 1024))); },
+      cancel() { cancelled = true; },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    })));
+
+    await expect(new NagareApi("owner-secret").listenForEvents(new AbortController().signal, () => undefined))
+      .rejects.toThrow("oversized event");
+    expect(cancelled).toBe(true);
+  });
+});
+
+describe("board reconciliation", () => {
+  it("keeps newer local writes while accepting equal-version rank changes", () => {
+    const localNewer = { ...card, id: "local-newer", version: 5, rank: 1 };
+    const equalVersion = { ...card, id: "equal", version: 3, rank: 1 };
+    const localOnly = { ...card, id: "local-only", version: 1 };
+    const refreshed = reconcileBoard(
+      { cards: [localNewer, equalVersion, localOnly] },
+      { cards: [{ ...localNewer, version: 4, rank: 20 }, { ...equalVersion, rank: 9 }] },
+      true,
+    );
+
+    expect(refreshed.cards.find((item) => item.id === "local-newer")).toEqual(localNewer);
+    expect(refreshed.cards.find((item) => item.id === "equal")?.rank).toBe(9);
+    expect(refreshed.cards.find((item) => item.id === "local-only")).toEqual(localOnly);
+  });
+
+  it("does not let a delayed mutation response replace an equal or newer snapshot", () => {
+    const snapshot = { ...card, version: 4, rank: 7 };
+
+    expect(mergeLocalCard({ cards: [snapshot] }, { ...snapshot, rank: 1 }).cards).toEqual([snapshot]);
+    expect(mergeLocalCard({ cards: [snapshot] }, { ...snapshot, version: 3, rank: 1 }).cards).toEqual([snapshot]);
+  });
+
+  it("merges comment metadata monotonically without losing fresh same-version ranks", () => {
+    const cached = { ...card, rank: 2, commentCount: 5, updatedAt: "2026-12-28T06:00:00Z" };
+    const delayedComment = { ...card, rank: 99, commentCount: 6, updatedAt: "2026-12-28T07:00:00Z" };
+    const snapshot = { ...card, rank: 8, commentCount: 4, updatedAt: "2026-12-28T05:00:00Z" };
+
+    expect(mergeLocalCard({ cards: [cached] }, delayedComment).cards[0]).toMatchObject({
+      rank: 2, commentCount: 6, updatedAt: "2026-12-28T07:00:00Z",
+    });
+    expect(reconcileBoard({ cards: [cached] }, { cards: [snapshot] }, false).cards[0]).toMatchObject({
+      rank: 8, commentCount: 5, updatedAt: "2026-12-28T06:00:00Z",
+    });
+  });
+
+  it("does not resurrect a card omitted by an authoritative board snapshot", () => {
+    const empty = { cards: [] };
+    expect(mergeExistingCard(empty, { ...card, version: 4 })).toBe(empty);
   });
 });
 

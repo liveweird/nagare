@@ -1,7 +1,7 @@
 namespace nagare_api
 
 @derive(Copy, Eq, Show)
-pub enum Op { Healthz, ListProjects, CreateProject, GetBoard, CreateCard, MoveCard, RequestAttention, ResolveAttention }
+pub enum Op { Healthz, ListProjects, CreateProject, GetBoard, GetArchive, PreviewMarkdown, ConfirmMarkdown, CreateCard, UpdateDetails, ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, RequestAttention, ResolveAttention }
 
 pub struct RouteSpec { pub op: Op, pub method: http.Method, pub path: str }
 
@@ -11,7 +11,15 @@ pub fn route_table() -> Vec<RouteSpec> {
         RouteSpec { op: .ListProjects, method: .Get, path: "/api/v1/projects" },
         RouteSpec { op: .CreateProject, method: .Post, path: "/api/v1/projects" },
         RouteSpec { op: .GetBoard, method: .Get, path: "/api/v1/projects/{project}/board" },
+        RouteSpec { op: .GetArchive, method: .Get, path: "/api/v1/projects/{project}/archive" },
+        RouteSpec { op: .PreviewMarkdown, method: .Post, path: "/api/v1/projects/{project}/imports/markdown/preview" },
+        RouteSpec { op: .ConfirmMarkdown, method: .Post, path: "/api/v1/projects/{project}/imports/markdown" },
         RouteSpec { op: .CreateCard, method: .Post, path: "/api/v1/projects/{project}/cards" },
+        RouteSpec { op: .UpdateDetails, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/details" },
+        RouteSpec { op: .ListComments, method: .Get, path: "/api/v1/projects/{project}/cards/{id}/comments" },
+        RouteSpec { op: .AddComment, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/comments" },
+        RouteSpec { op: .ArchiveCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/archive" },
+        RouteSpec { op: .RestoreCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/restore" },
         RouteSpec { op: .MoveCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/move" },
         RouteSpec { op: .RequestAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention" },
         RouteSpec { op: .ResolveAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention/resolve" },

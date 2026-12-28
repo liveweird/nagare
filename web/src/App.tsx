@@ -1,17 +1,64 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { NagareApi } from "./api";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { ApiError, NagareApi, type BoardEvent } from "./api";
 import { BoardGrid } from "./BoardGrid";
 import { AttentionIcon, ChevronIcon, HistoryIcon, MenuIcon, PlusIcon, QuestionIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
-import { STATUSES, STATUS_LABEL, type Board, type Card, type Project, type Status } from "./types";
+import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type ImportCandidate, type ImportPreview, type ImportSkip, type Project, type Status } from "./types";
 
-type View = { type: "needs" } | { type: "board"; project: string } | { type: "changelog" };
+type View = { type: "needs" } | { type: "board"; project: string } | { type: "archive"; project: string } | { type: "changelog" };
 
 const EMPTY_BOARD: Board = { cards: [] };
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong";
 }
+
+function cardDescription(card: Card): string {
+  return card.description ?? "";
+}
+
+function cardTags(card: Card): string[] {
+  return card.tags ?? [];
+}
+
+function cardCommentCount(card: Card): number {
+  return Number.isInteger(card.commentCount) && (card.commentCount ?? -1) >= 0 ? card.commentCount! : 0;
+}
+
+function mergeCommentMetadata(winner: Card, first: Card, second: Card): Card {
+  const timestamp = [first.updatedAt, second.updatedAt]
+    .filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)))
+    .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
+  return {
+    ...winner,
+    commentCount: Math.max(cardCommentCount(first), cardCommentCount(second)),
+    ...(timestamp ? { updatedAt: timestamp } : {}),
+  };
+}
+
+function parseTags(value: string): { tags?: string[]; error?: string } {
+  const tags = value.split(/\r\n?|\n/).map((tag) => tag.trim()).filter(Boolean);
+  if (tags.length > 10) return { error: "Use no more than 10 tags." };
+  if (tags.some((tag) => Array.from(tag).length > 40)) return { error: "Each tag can contain up to 40 characters." };
+  if (new Set(tags).size !== tags.length) return { error: "Each tag must be unique." };
+  return { tags };
+}
+
+function commentTime(value: string): string {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : value;
+}
+
+const IMPORT_SKIP_LABEL: Record<ImportSkip["reason"], string> = {
+  completed: "Completed task",
+  "code-block": "Inside a code block",
+  "not-a-task": "Not a task",
+  "invalid-title": "Invalid title",
+  "invalid-lane": "Invalid lane",
+  "malformed-checkbox": "Malformed checkbox",
+  "duplicate-source": "Duplicate in this source",
+  "already-active": "Already active",
+};
 
 export function compactAge(iso: string | null | undefined, now = Date.now()): string | null {
   if (!iso) return null;
@@ -24,16 +71,54 @@ export function compactAge(iso: string | null | undefined, now = Date.now()): st
   return `${Math.floor(hours / 24)}d`;
 }
 
-function replaceCard(board: Board, card: Card): Board {
-  return { cards: board.cards.map((current) => current.id === card.id ? card : current) };
+export function mergeLocalCard(board: Board, card: Card): Board {
+  const current = board.cards.find((candidate) => candidate.id === card.id);
+  if (!current) return { cards: [...board.cards, { ...card, commentCount: cardCommentCount(card) }] };
+  const winner = current.version >= card.version ? current : card;
+  const merged = mergeCommentMetadata(winner, current, card);
+  return { cards: board.cards.map((candidate) => candidate.id === card.id ? merged : candidate) };
+}
+
+export function mergeExistingCard(board: Board, card: Card): Board {
+  return board.cards.some((candidate) => candidate.id === card.id) ? mergeLocalCard(board, card) : board;
+}
+
+export function reconcileBoard(current: Board, incoming: Board, preserveLocal: boolean): Board {
+  const localCards = new Map(current.cards.map((card) => [card.id, card]));
+  const cards = new Map(incoming.cards.map((card) => {
+    const local = localCards.get(card.id);
+    if (!local) return [card.id, { ...card, commentCount: cardCommentCount(card) }] as const;
+    const winner = preserveLocal && local.version > card.version ? local : card;
+    return [card.id, mergeCommentMetadata(winner, local, card)] as const;
+  }));
+  if (!preserveLocal) return { cards: Array.from(cards.values()) };
+  for (const card of current.cards) {
+    if (!cards.has(card.id)) cards.set(card.id, card);
+  }
+  return { cards: Array.from(cards.values()) };
+}
+
+function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(finish, milliseconds);
+    signal.addEventListener("abort", finish, { once: true });
+    function finish() {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+  });
 }
 
 function useWorkspace(api: NagareApi | null) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [boards, setBoards] = useState<Record<string, Board>>({});
+  const [archives, setArchives] = useState<Record<string, Board>>({});
+  const [archiveLoading, setArchiveLoading] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSequences = useRef<Record<string, number>>({});
+  const archiveRequestSequences = useRef<Record<string, number>>({});
 
   const loadProjects = useCallback(async () => {
     if (!api) return [];
@@ -58,26 +143,61 @@ function useWorkspace(api: NagareApi | null) {
     try {
       const board = await api.board(slug);
       if (requestSequences.current[slug] !== sequence) return;
-      setBoards((current) => ({ ...current, [slug]: board }));
+      setBoards((current) => ({
+        ...current,
+        [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, board, false),
+      }));
       setError(null);
     } catch (reason) {
       if (requestSequences.current[slug] === sequence) setError(errorMessage(reason));
     }
   }, [api]);
 
-  const loadAllBoards = useCallback(async (items = projects) => {
+  const loadArchive = useCallback(async (slug: string) => {
+    if (!api) return;
+    const sequence = (archiveRequestSequences.current[slug] ?? 0) + 1;
+    archiveRequestSequences.current[slug] = sequence;
+    setArchiveLoading((current) => ({ ...current, [slug]: true }));
+    try {
+      const archive = await api.archive(slug);
+      if (archiveRequestSequences.current[slug] !== sequence) return;
+      setArchives((current) => ({ ...current, [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, archive, false) }));
+      setError(null);
+    } catch (reason) {
+      if (archiveRequestSequences.current[slug] === sequence) setError(errorMessage(reason));
+    } finally {
+      if (archiveRequestSequences.current[slug] === sequence) setArchiveLoading((current) => ({ ...current, [slug]: false }));
+    }
+  }, [api]);
+
+  const loadAllBoards = useCallback(async (items: Project[]) => {
     await Promise.all(items.map((project) => loadBoard(project.slug)));
-  }, [loadBoard, projects]);
+  }, [loadBoard]);
 
-  const updateCard = useCallback((project: string, card: Card) => {
-    setBoards((current) => ({ ...current, [project]: replaceCard(current[project] ?? EMPTY_BOARD, card) }));
+  const invalidateBoardReads = useCallback((project: string) => {
+    requestSequences.current[project] = (requestSequences.current[project] ?? 0) + 1;
   }, []);
 
-  const addCard = useCallback((project: string, card: Card) => {
-    setBoards((current) => ({ ...current, [project]: { cards: [...(current[project]?.cards ?? []), card] } }));
+  const invalidateMembershipReads = useCallback((project: string) => {
+    requestSequences.current[project] = (requestSequences.current[project] ?? 0) + 1;
+    archiveRequestSequences.current[project] = (archiveRequestSequences.current[project] ?? 0) + 1;
   }, []);
 
-  return { projects, boards, loading, error, setError, loadProjects, loadBoard, loadAllBoards, updateCard, addCard };
+  const storeCreatedCard = useCallback((project: string, card: Card) => {
+    invalidateBoardReads(project);
+    setBoards((current) => ({ ...current, [project]: mergeLocalCard(current[project] ?? EMPTY_BOARD, card) }));
+  }, [invalidateBoardReads]);
+
+  const storeUpdatedCard = useCallback((project: string, card: Card) => {
+    invalidateBoardReads(project);
+    setBoards((current) => ({ ...current, [project]: mergeExistingCard(current[project] ?? EMPTY_BOARD, card) }));
+  }, [invalidateBoardReads]);
+
+  return {
+    projects, boards, archives, archiveLoading, loading, error, setError,
+    loadProjects, loadBoard, loadArchive, loadAllBoards, invalidateMembershipReads,
+    storeCreatedCard, storeUpdatedCard,
+  };
 }
 
 export function App() {
@@ -121,6 +241,8 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   const [authenticated, setAuthenticated] = useState(false);
   const api = useMemo(() => new NagareApi(token), [token]);
   const workspace = useWorkspace(api);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   useEffect(() => {
     void workspace.loadProjects().then((items) => {
@@ -134,23 +256,69 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
-  const refreshView = useCallback(() => {
-    if (view.type === "board") void workspace.loadBoard(view.project);
-    if (view.type === "needs") void workspace.loadAllBoards();
-  }, [view, workspace.loadBoard, workspace.loadAllBoards]);
+  const refreshWorkspace = useCallback(async () => {
+    const projects = await workspace.loadProjects();
+    await workspace.loadAllBoards(projects);
+  }, [workspace.loadProjects, workspace.loadAllBoards]);
+
+  const reconcileWorkspace = useCallback(async () => {
+    try {
+      await refreshWorkspace();
+      const currentView = viewRef.current;
+      if (currentView.type === "archive") await workspace.loadArchive(currentView.project);
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) onInvalid(error.message);
+    }
+  }, [onInvalid, refreshWorkspace, workspace.loadArchive]);
 
   useEffect(() => {
     if (!authenticated) return;
     const refresh = () => {
-      if (document.visibilityState === "visible") refreshView();
+      if (document.visibilityState === "visible") void reconcileWorkspace();
     };
-    const timer = window.setInterval(refresh, 5_000);
+    const timer = window.setInterval(refresh, 30_000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [authenticated, refreshView]);
+  }, [authenticated, reconcileWorkspace]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const controller = new AbortController();
+    const receive = async (event: BoardEvent) => {
+      if (event.type === "board") {
+        const tasks = [workspace.loadBoard(event.project)];
+        const currentView = viewRef.current;
+        if (currentView.type === "archive" && currentView.project === event.project) tasks.push(workspace.loadArchive(event.project));
+        await Promise.all(tasks);
+      } else {
+        await refreshWorkspace();
+        const currentView = viewRef.current;
+        if (currentView.type === "archive") await workspace.loadArchive(currentView.project);
+      }
+    };
+    const listen = async () => {
+      let delay = 500;
+      while (!controller.signal.aborted) {
+        try {
+          await api.listenForEvents(controller.signal, receive);
+          delay = 500;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+            onInvalid(error.message);
+            return;
+          }
+        }
+        await abortableDelay(delay, controller.signal);
+        delay = Math.min(delay * 2, 5_000);
+      }
+    };
+    void listen();
+    return () => controller.abort();
+  }, [api, authenticated, onInvalid, refreshWorkspace, workspace.loadArchive, workspace.loadBoard]);
 
   const selectProject = (slug: string) => {
     setView({ type: "board", project: slug });
@@ -163,7 +331,14 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
     setView({ type: "needs" });
     setSelectedCardId(null);
     setRailOpen(false);
-    void workspace.loadAllBoards();
+    void workspace.loadAllBoards(workspace.projects);
+  };
+
+  const openArchive = (slug: string) => {
+    setView({ type: "archive", project: slug });
+    setSelectedCardId(null);
+    setRailOpen(false);
+    void workspace.loadArchive(slug);
   };
 
   if (!authenticated) {
@@ -178,8 +353,10 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   }
 
   const currentBoard = view.type === "board" ? workspace.boards[view.project] ?? EMPTY_BOARD : EMPTY_BOARD;
-  const selectedCard = selectedCardId ? currentBoard.cards.find((card) => card.id === selectedCardId) ?? null : null;
-  const currentProject = view.type === "board" ? workspace.projects.find((project) => project.slug === view.project) : null;
+  const currentArchive = view.type === "archive" ? workspace.archives[view.project] ?? EMPTY_BOARD : EMPTY_BOARD;
+  const currentCards = view.type === "archive" ? currentArchive.cards : currentBoard.cards;
+  const selectedCard = selectedCardId ? currentCards.find((card) => card.id === selectedCardId) ?? null : null;
+  const currentProject = view.type === "board" || view.type === "archive" ? workspace.projects.find((project) => project.slug === view.project) : null;
   const openRequests = Object.values(workspace.boards).flatMap((board) => board.cards).filter((card) => card.attention).length;
 
   return (
@@ -209,7 +386,7 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
         </button>
         <div className="rail-projects" aria-label="Projects">
           {workspace.projects.map((project) => (
-            <button key={project.slug} className={view.type === "board" && view.project === project.slug ? "project-link active" : "project-link"} onClick={() => selectProject(project.slug)} aria-label={project.name} aria-current={view.type === "board" && view.project === project.slug ? "page" : undefined} title={project.name}>
+            <button key={project.slug} className={(view.type === "board" || view.type === "archive") && view.project === project.slug ? "project-link active" : "project-link"} onClick={() => selectProject(project.slug)} aria-label={project.name} aria-current={view.type === "board" && view.project === project.slug ? "page" : undefined} title={project.name}>
               <span className="project-monogram">{project.name.slice(0, 1).toUpperCase()}</span><span>{project.name}</span>
             </button>
           ))}
@@ -233,8 +410,35 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
             selectedCard={selectedCard}
             onSelect={(card) => setSelectedCardId(card.id)}
             onCloseDetails={() => setSelectedCardId(null)}
-            onCardAdded={(card) => { workspace.addCard(currentProject.slug, card); void workspace.loadBoard(currentProject.slug); }}
-            onCardUpdated={(card) => { workspace.updateCard(currentProject.slug, card); void workspace.loadBoard(currentProject.slug); }}
+            onSelectionMissing={() => setSelectedCardId(null)}
+            onOpenArchive={() => openArchive(currentProject.slug)}
+            onImportCommitted={() => { void workspace.loadBoard(currentProject.slug); }}
+            onCardAdded={(card) => { workspace.storeCreatedCard(currentProject.slug, card); void workspace.loadBoard(currentProject.slug); }}
+            onCardUpdated={(card) => { workspace.storeUpdatedCard(currentProject.slug, card); void workspace.loadBoard(currentProject.slug); }}
+            onCardArchived={(card) => {
+              workspace.invalidateMembershipReads(currentProject.slug);
+              setSelectedCardId((current) => current === card.id ? null : current);
+              void Promise.all([workspace.loadBoard(currentProject.slug), workspace.loadArchive(currentProject.slug)]);
+            }}
+            onError={(error) => workspace.setError(errorMessage(error))}
+          />
+        )}
+        {view.type === "archive" && currentProject && (
+          <ArchiveView
+            api={api}
+            project={currentProject}
+            archive={currentArchive}
+            loading={workspace.archiveLoading[currentProject.slug] ?? false}
+            selectedCard={selectedCard}
+            onSelect={(card) => setSelectedCardId(card.id)}
+            onSelectionMissing={() => setSelectedCardId(null)}
+            onCloseDetails={() => setSelectedCardId(null)}
+            onBack={() => selectProject(currentProject.slug)}
+            onCardRestored={(card) => {
+              workspace.invalidateMembershipReads(currentProject.slug);
+              setSelectedCardId((current) => current === card.id ? null : current);
+              void Promise.all([workspace.loadBoard(currentProject.slug), workspace.loadArchive(currentProject.slug)]);
+            }}
             onError={(error) => workspace.setError(errorMessage(error))}
           />
         )}
@@ -287,35 +491,266 @@ function NeedsYou({ projects, boards, onOpen }: { projects: Project[]; boards: R
   );
 }
 
-function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails, onCardAdded, onCardUpdated, onError }: {
+function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails, onSelectionMissing, onOpenArchive, onImportCommitted, onCardAdded, onCardUpdated, onCardArchived, onError }: {
   api: NagareApi; project: Project; board: Board; selectedCard: Card | null;
-  onSelect: (card: Card) => void; onCloseDetails: () => void; onCardAdded: (card: Card) => void; onCardUpdated: (card: Card) => void; onError: (error: unknown) => void;
+  onSelect: (card: Card) => void; onCloseDetails: () => void; onSelectionMissing: () => void; onOpenArchive: () => void; onImportCommitted: () => void;
+  onCardAdded: (card: Card) => void; onCardUpdated: (card: Card) => void; onCardArchived: (card: Card) => void; onError: (error: unknown) => void;
 }) {
   const [showCreate, setShowCreate] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const layout = useRef<HTMLElement>(null);
+  const importTrigger = useRef<HTMLButtonElement>(null);
+  const restoreImportFocus = useRef(false);
+  const cardTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const pendingCardFocus = useRef<string | null>(null);
+  const lastSelectedCard = useRef<string | null>(null);
+  const pendingMembershipRemoval = useRef<string | null>(null);
+  const selectedCardId = useRef<string | null>(selectedCard?.id ?? null);
+  selectedCardId.current = selectedCard?.id ?? null;
   const lanes = useMemo(() => Array.from(new Set(board.cards.map((card) => card.lane))).sort((a, b) => a.localeCompare(b)), [board.cards]);
+  useEffect(() => { setShowCreate(false); setShowImport(false); }, [project.slug]);
+  useEffect(() => {
+    if (showImport || !restoreImportFocus.current) return;
+    restoreImportFocus.current = false;
+    if (document.activeElement === document.body) importTrigger.current?.focus();
+  }, [showImport]);
+  useEffect(() => {
+    if (selectedCard) {
+      lastSelectedCard.current = selectedCard.id;
+      return;
+    }
+    const previous = pendingCardFocus.current ?? lastSelectedCard.current;
+    if (!previous) return;
+    const trigger = cardTriggers.current.get(previous);
+    trigger?.focus();
+    if (document.activeElement === trigger && pendingMembershipRemoval.current === previous) return;
+    if (document.activeElement !== trigger) layout.current?.querySelector<HTMLElement>(".board-scroll")?.focus();
+    pendingCardFocus.current = null;
+    lastSelectedCard.current = null;
+    pendingMembershipRemoval.current = null;
+    onSelectionMissing();
+  }, [board.cards, onSelectionMissing, selectedCard]);
+  const closeDetails = () => {
+    pendingCardFocus.current = selectedCard?.id ?? null;
+    onCloseDetails();
+  };
   return (
-    <section className={selectedCard ? "board-layout details-open" : "board-layout"}>
+    <section ref={layout} className={selectedCard ? "board-layout details-open" : "board-layout"}>
       <div className="board-main">
         <header className="board-toolbar">
           <div><h1>{project.name}</h1><p>{board.cards.length} cards · {lanes.length || 1} lanes</p></div>
-          <button className="primary-button compact" onClick={() => setShowCreate(true)}><PlusIcon /> Add card</button>
+          <div className="toolbar-actions"><button ref={importTrigger} onClick={() => { setShowCreate(false); setShowImport(true); }}>Import Markdown</button><button onClick={onOpenArchive}>Archive</button><button className="primary-button compact" onClick={() => { setShowImport(false); setShowCreate(true); }}><PlusIcon /> Add card</button></div>
         </header>
         {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => setShowCreate(false)} onError={onError} />}
+        {showImport && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) importTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(false); }} />}
         <BoardGrid key={project.slug} projectName={project.name} cards={board.cards} lanes={lanes}
-          renderCard={(card) => <BoardCard card={card} selected={card.id === selectedCard?.id} onSelect={onSelect} />} />
+          renderCard={(card) => <BoardCard card={card} selected={card.id === selectedCard?.id} onSelect={onSelect} buttonRef={(element) => {
+            if (element) cardTriggers.current.set(card.id, element);
+            else cardTriggers.current.delete(card.id);
+          }} />} />
       </div>
-      {selectedCard && <CardDetails api={api} project={project.slug} card={selectedCard} board={board} onUpdated={onCardUpdated} onClose={onCloseDetails} onError={onError} />}
+      {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}`} api={api} project={project.slug} card={selectedCard} board={board} onUpdated={onCardUpdated} onArchived={(card) => {
+        if (selectedCardId.current === card.id) {
+          pendingCardFocus.current = card.id;
+          pendingMembershipRemoval.current = card.id;
+        }
+        onCardArchived(card);
+      }} onClose={closeDetails} onError={onError} />}
     </section>
   );
 }
 
-function BoardCard({ card, selected, onSelect }: { card: Card; selected: boolean; onSelect: (card: Card) => void }) {
+function ArchiveView({ api, project, archive, loading, selectedCard, onSelect, onCloseDetails, onSelectionMissing, onBack, onCardRestored, onError }: {
+  api: NagareApi; project: Project; archive: Board; loading: boolean; selectedCard: Card | null;
+  onSelect: (card: Card) => void; onCloseDetails: () => void; onSelectionMissing: () => void; onBack: () => void;
+  onCardRestored: (card: Card) => void; onError: (error: unknown) => void;
+}) {
+  const layout = useRef<HTMLElement>(null);
+  const cardTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const pendingCardFocus = useRef<string | null>(null);
+  const lastSelectedCard = useRef<string | null>(null);
+  const pendingMembershipRemoval = useRef<string | null>(null);
+  const selectedCardId = useRef<string | null>(selectedCard?.id ?? null);
+  selectedCardId.current = selectedCard?.id ?? null;
+  useEffect(() => {
+    if (selectedCard) {
+      lastSelectedCard.current = selectedCard.id;
+      return;
+    }
+    const previous = pendingCardFocus.current ?? lastSelectedCard.current;
+    if (!previous) return;
+    const trigger = cardTriggers.current.get(previous);
+    trigger?.focus();
+    if (document.activeElement === trigger && pendingMembershipRemoval.current === previous) return;
+    if (document.activeElement !== trigger) (layout.current?.querySelector<HTMLElement>(".archive-list") ?? layout.current?.querySelector<HTMLElement>(".archive-main"))?.focus();
+    pendingCardFocus.current = null;
+    lastSelectedCard.current = null;
+    pendingMembershipRemoval.current = null;
+    onSelectionMissing();
+  }, [archive.cards, onSelectionMissing, selectedCard]);
+  const closeDetails = () => {
+    pendingCardFocus.current = selectedCard?.id ?? null;
+    onCloseDetails();
+  };
+  return (
+    <section ref={layout} className={selectedCard ? "board-layout details-open" : "board-layout"}>
+      <div className="archive-main" tabIndex={-1}>
+        <header className="page-heading">
+          <div><h1>Archived cards</h1><p>{project.name} · {archive.cards.length} archived</p></div>
+          <button onClick={onBack}>Back to board</button>
+        </header>
+        {loading && archive.cards.length === 0 ? <div className="loading-state" role="status">Loading archived cards…</div> : archive.cards.length === 0 ? (
+          <div className="empty-state"><HistoryIcon /><h2>No archived cards</h2><p>Completed cards can be archived from their details.</p></div>
+        ) : (
+          <div className="archive-list" role="list" aria-label={`${project.name} archived cards`} tabIndex={0}>
+            {archive.cards.map((card) => (
+              <article key={card.id} role="listitem" className={card.id === selectedCard?.id ? "archive-item selected" : "archive-item"}>
+                <button ref={(element) => { if (element) cardTriggers.current.set(card.id, element); else cardTriggers.current.delete(card.id); }} onClick={() => onSelect(card)} aria-label={`Open archived ${card.title}`}>{card.title}</button>
+                <p>{card.lane} · {STATUS_LABEL[card.status]}</p>
+                {card.archivedAt && <time dateTime={card.archivedAt}>Archived {commentTime(card.archivedAt)}</time>}
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+      {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}:archived`} api={api} project={project.slug} card={selectedCard} board={EMPTY_BOARD} archived onUpdated={() => undefined} onRestored={(card) => {
+        if (selectedCardId.current === card.id) {
+          pendingCardFocus.current = card.id;
+          pendingMembershipRemoval.current = card.id;
+        }
+        onCardRestored(card);
+      }} onClose={closeDetails} onError={onError} />}
+    </section>
+  );
+}
+
+function MarkdownImporter({ api, project, onImported, onCancel }: { api: NagareApi; project: string; onImported: (shouldRestoreFocus: boolean) => void; onCancel: () => void }) {
+  const [source, setSource] = useState("");
+  const [preview, setPreview] = useState<(ImportPreview & { source: string }) | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const sourceRef = useRef(source);
+  const previewSequence = useRef(0);
+  const pendingImport = useRef(false);
+  const retryImport = useRef<{ source: string; expectedCandidates: ImportCandidate[]; requestId: string } | null>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  sourceRef.current = source;
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; previewSequence.current += 1; };
+  }, []);
+  const byteCount = new TextEncoder().encode(source).length;
+  const lineCount = source ? source.split(/\r\n?|\n/).length : 0;
+  const updateSource = (value: string) => {
+    sourceRef.current = value;
+    previewSequence.current += 1;
+    retryImport.current = null;
+    setSource(value);
+    setPreview(null);
+    setPreviewBusy(false);
+    setError(null);
+    setResult(null);
+  };
+  const requestPreview = async () => {
+    if (previewBusy || !source.trim()) return;
+    const requestedSource = source;
+    const sequence = ++previewSequence.current;
+    retryImport.current = null;
+    setPreviewBusy(true);
+    setPreview(null);
+    setError(null);
+    setResult(null);
+    try {
+      const response = await api.previewMarkdownImport(project, requestedSource);
+      if (!mounted.current || previewSequence.current !== sequence || sourceRef.current !== requestedSource) return;
+      setPreview({ ...response, source: requestedSource });
+    } catch (reason) {
+      if (mounted.current && previewSequence.current === sequence) setError(errorMessage(reason));
+    } finally {
+      if (mounted.current && previewSequence.current === sequence) setPreviewBusy(false);
+    }
+  };
+  const importCards = async () => {
+    if (pendingImport.current || !preview || preview.source !== source || preview.candidates.length === 0) return;
+    const expectedCandidates = preview.candidates;
+    const request = retryImport.current?.source === preview.source && retryImport.current.expectedCandidates === expectedCandidates
+      ? retryImport.current
+      : { source: preview.source, expectedCandidates, requestId: crypto.randomUUID() };
+    retryImport.current = request;
+    pendingImport.current = true;
+    setImportBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const receipt = await api.importMarkdown(project, request);
+      const activeElement = document.activeElement;
+      const shouldRestoreFocus = activeElement === document.body || activeElement instanceof HTMLButtonElement && activeElement.textContent?.startsWith("Import") === true;
+      if (retryImport.current === request) retryImport.current = null;
+      onImported(shouldRestoreFocus);
+      if (mounted.current) {
+        setSource((current) => current === request.source ? "" : current);
+        setPreview((current) => current?.source === request.source ? null : current);
+        setResult(`Imported ${receipt.cardIds.length} ${receipt.cardIds.length === 1 ? "card" : "cards"}.`);
+      }
+    } catch (reason) {
+      const ambiguous = !(reason instanceof ApiError) || reason.status === 408 || reason.status >= 500;
+      if (!ambiguous && retryImport.current === request) retryImport.current = null;
+      if (mounted.current) {
+        if (reason instanceof ApiError && reason.status === 409) {
+          setPreview(null);
+          setError("The board changed since this preview. Preview the Markdown again.");
+        } else {
+          setError(errorMessage(reason));
+        }
+      }
+    } finally {
+      pendingImport.current = false;
+      if (mounted.current) setImportBusy(false);
+    }
+  };
+  return (
+    <section className="markdown-import" aria-labelledby="markdown-import-heading" onKeyDown={(event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (source || preview || previewBusy || importBusy) cancelButton.current?.focus();
+      else onCancel();
+    }}>
+      <header><div><h2 id="markdown-import-heading">Import Markdown</h2><p>Preview unchecked tasks before adding them to this board.</p></div><button ref={cancelButton} type="button" onClick={onCancel}>Cancel</button></header>
+      <form onSubmit={(event) => { event.preventDefault(); void requestPreview(); }}>
+        <label htmlFor="markdown-backlog">Markdown backlog</label>
+        <textarea id="markdown-backlog" value={source} onChange={(event) => updateSource(event.currentTarget.value)} rows={8} autoFocus />
+        <div className="import-source-meta"><span>{byteCount.toLocaleString()} bytes · {lineCount} lines</span><span>Limits: 16,384 UTF-8 bytes, 500 lines, 50 candidates</span></div>
+        <button className="primary-button" disabled={previewBusy || !source.trim()}>{previewBusy ? "Previewing…" : "Preview"}</button>
+      </form>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {result && <p className="import-result" role="status">{result}</p>}
+      {preview && (
+        <div className="import-preview">
+          <section aria-labelledby="import-candidates-heading">
+            <h3 id="import-candidates-heading">Candidates ({preview.candidates.length})</h3>
+            {preview.candidates.length === 0 ? <p className="empty-copy">No cards are ready to import.</p> : (
+              <ol aria-label="Import candidates">{preview.candidates.map((candidate) => <li key={`${candidate.line}:${candidate.title}`}><strong>{candidate.title}</strong><span>Lane {candidate.lane} · line {candidate.line}</span></li>)}</ol>
+            )}
+          </section>
+          {preview.skipped.length > 0 && <section aria-labelledby="import-skipped-heading"><h3 id="import-skipped-heading">Skipped ({preview.skipped.length})</h3><ul aria-label="Skipped Markdown lines">{preview.skipped.map((item, index) => <li key={`${item.line}:${item.reason}:${index}`}><span>Line {item.line}</span><strong>{IMPORT_SKIP_LABEL[item.reason]}</strong></li>)}</ul></section>}
+          <button className="primary-button" type="button" disabled={importBusy || preview.candidates.length === 0} onClick={() => void importCards()}>{importBusy ? "Importing…" : `Import ${preview.candidates.length} ${preview.candidates.length === 1 ? "card" : "cards"}`}</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function BoardCard({ card, selected, onSelect, buttonRef }: { card: Card; selected: boolean; onSelect: (card: Card) => void; buttonRef: (element: HTMLButtonElement | null) => void }) {
   const statusAge = compactAge(card.statusSince);
   const updatedAt = card.updatedAt ? Date.parse(card.updatedAt) : Number.NaN;
   const recentlyUpdated = Number.isFinite(updatedAt) && Date.now() - updatedAt < 60 * 60 * 1_000;
   return (
     <article className={selected ? "board-card selected" : "board-card"}>
-      <button className="card-link" onClick={() => onSelect(card)} aria-label={`Open ${card.title}`}><span>{card.title}</span></button>
+      <button ref={buttonRef} className="card-link" onClick={() => onSelect(card)} aria-label={`Open ${card.title}`}><span>{card.title}</span></button>
       <footer>
         {card.attention && <span className={card.attention.blocking ? "attention-pill blocking" : "attention-pill"}>
           {card.attention.blocking ? <AttentionIcon /> : <QuestionIcon />}
@@ -346,29 +781,193 @@ function CardCreator({ api, project, lanes, onCreated, onCancel, onError }: { ap
   );
 }
 
-function CardDetails({ api, project, card, board, onUpdated, onClose, onError }: { api: NagareApi; project: string; card: Card; board: Board; onUpdated: (card: Card) => void; onClose: () => void; onError: (error: unknown) => void }) {
+function CardDetails({ api, project, card, board, archived = false, onUpdated, onArchived, onRestored, onClose, onError }: {
+  api: NagareApi; project: string; card: Card; board: Board; archived?: boolean;
+  onUpdated: (card: Card) => void; onArchived?: (card: Card) => void; onRestored?: (card: Card) => void;
+  onClose: () => void; onError: (error: unknown) => void;
+}) {
+  const descriptionId = useId();
+  const tagsId = useId();
+  const commentId = useId();
   const [status, setStatus] = useState<Status>(card.status);
   const [beforeCardId, setBeforeCardId] = useState("");
   const [question, setQuestion] = useState("");
   const [blocking, setBlocking] = useState(false);
   const [answer, setAnswer] = useState("");
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [draftDescription, setDraftDescription] = useState("");
+  const [draftTags, setDraftTags] = useState("");
+  const [detailsVersion, setDetailsVersion] = useState(card.version);
+  const [detailsConflict, setDetailsConflict] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [comments, setComments] = useState<CardComment[]>([]);
+  const [commentsBefore, setCommentsBefore] = useState<string | null>(null);
+  const [nextCommentsBefore, setNextCommentsBefore] = useState<string | null>(null);
+  const [commentsLoading, setCommentsLoading] = useState(true);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const detailsCancel = useRef<HTMLButtonElement>(null);
+  const commentsMounted = useRef(true);
+  const commentsReadSequence = useRef(0);
+  const pendingOlderComments = useRef(false);
+  const latestCommentCount = useRef(cardCommentCount(card));
+  const previousCommentCount = useRef(cardCommentCount(card));
+  const pendingCommentWrite = useRef(false);
+  const retryComment = useRef<{ draft: string; body: string; requestId: string } | null>(null);
+  // Keep the submit buttons focusable while rejecting repeated submissions.
+  const pendingWrite = useRef(false);
   useEffect(() => { setStatus(card.status); setBeforeCardId(""); }, [card.id, card.status]);
+  useEffect(() => {
+    setEditingDetails(false);
+    setDraftDescription(cardDescription(card));
+    setDraftTags(cardTags(card).join("\n"));
+    setDetailsVersion(card.version);
+    setDetailsConflict(false);
+    setDetailsError(null);
+  }, [project, card.id]);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [card.id]);
-  const run = async (action: () => Promise<Card>): Promise<boolean> => {
+  useEffect(() => {
+    if (!busy && document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+  }, [busy]);
+  latestCommentCount.current = cardCommentCount(card);
+  const loadComments = useCallback(async (before: string | null) => {
+    if (!commentsMounted.current) return;
+    const sequence = ++commentsReadSequence.current;
+    pendingOlderComments.current = before !== null;
+    setCommentsLoading(true);
+    setCommentsError(null);
+    try {
+      const page = await api.comments(project, card.id, before ?? undefined);
+      if (!commentsMounted.current || commentsReadSequence.current !== sequence) return;
+      setComments(page.comments);
+      setCommentsBefore(before);
+      setNextCommentsBefore(page.nextBefore);
+    } catch (error) {
+      if (commentsMounted.current && commentsReadSequence.current === sequence) setCommentsError(errorMessage(error));
+    } finally {
+      if (commentsMounted.current && commentsReadSequence.current === sequence) {
+        pendingOlderComments.current = false;
+        setCommentsLoading(false);
+      }
+    }
+  }, [api, project, card.id]);
+  useEffect(() => {
+    commentsMounted.current = true;
+    void loadComments(null);
+    return () => { commentsMounted.current = false; commentsReadSequence.current += 1; };
+  }, [loadComments]);
+  useEffect(() => {
+    const count = cardCommentCount(card);
+    if (previousCommentCount.current === count) return;
+    if (commentsBefore === null && pendingOlderComments.current) return;
+    previousCommentCount.current = count;
+    if (commentsBefore === null) void loadComments(null);
+  }, [card, commentsBefore, commentsLoading, loadComments]);
+  const run = async (action: () => Promise<Card>, handleError: (error: unknown) => void = onError, apply: (card: Card) => void = onUpdated): Promise<Card | null> => {
+    if (pendingWrite.current) return null;
+    pendingWrite.current = true;
     setBusy(true);
     try {
-      onUpdated(await action());
-      return true;
+      const updated = await action();
+      apply(updated);
+      return updated;
     } catch (error) {
-      onError(error);
-      return false;
+      handleError(error);
+      return null;
     } finally {
+      pendingWrite.current = false;
       setBusy(false);
     }
   };
+  const beginDetailsEdit = () => {
+    setDraftDescription(cardDescription(card));
+    setDraftTags(cardTags(card).join("\n"));
+    setDetailsVersion(card.version);
+    setDetailsConflict(false);
+    setDetailsError(null);
+    setEditingDetails(true);
+  };
+  const reloadDetails = () => {
+    void run(async () => {
+      const refreshed = await api.board(project);
+      const latest = refreshed.cards.find((candidate) => candidate.id === card.id);
+      if (!latest) throw new Error("This card is no longer available.");
+      return latest;
+    }).then((latest) => {
+      if (!latest) return;
+      setDraftDescription(cardDescription(latest));
+      setDraftTags(cardTags(latest).join("\n"));
+      setDetailsVersion(latest.version);
+      setDetailsConflict(false);
+      setDetailsError(null);
+    });
+  };
+  const saveDetails = () => {
+    const description = draftDescription.trim();
+    if (Array.from(description).length > 4_000) {
+      setDetailsError("The description can contain up to 4000 characters.");
+      return;
+    }
+    const parsed = parseTags(draftTags);
+    if (!parsed.tags) {
+      setDetailsError(parsed.error ?? "The tags are invalid.");
+      return;
+    }
+    setDetailsError(null);
+    setDetailsConflict(false);
+    void run(
+      () => api.updateCardDetails(project, card.id, { description, tags: parsed.tags!, expectedVersion: detailsVersion }),
+      (error) => {
+        if (error instanceof ApiError && error.status === 409) setDetailsConflict(true);
+        else onError(error);
+      },
+    ).then((updated) => {
+      if (!updated) return;
+      setEditingDetails(false);
+      setDetailsVersion(updated.version);
+    });
+  };
+  const submitComment = async () => {
+    if (pendingCommentWrite.current) return;
+    const body = commentDraft.trim();
+    if (!body) {
+      setCommentsError("Write a comment before adding it.");
+      return;
+    }
+    if (Array.from(body).length > 4_000) {
+      setCommentsError("A comment can contain up to 4000 characters.");
+      return;
+    }
+    const request = retryComment.current?.draft === commentDraft
+      ? retryComment.current
+      : { draft: commentDraft, body, requestId: crypto.randomUUID() };
+    retryComment.current = request;
+    pendingCommentWrite.current = true;
+    setCommentBusy(true);
+    setCommentsError(null);
+    try {
+      const result = await api.addComment(project, card.id, request.body, request.requestId);
+      if (retryComment.current === request) retryComment.current = null;
+      onUpdated(result.card);
+      if (commentsMounted.current) {
+        setCommentDraft((current) => current === request.draft ? "" : current);
+        void loadComments(null);
+      }
+    } catch (error) {
+      const requestMayHaveCommitted = !(error instanceof ApiError) || error.status === 408 || error.status >= 500;
+      if (!requestMayHaveCommitted && retryComment.current === request) retryComment.current = null;
+      if (commentsMounted.current) setCommentsError(errorMessage(error));
+    } finally {
+      pendingCommentWrite.current = false;
+      if (commentsMounted.current) setCommentBusy(false);
+    }
+  };
   const targetCards = board.cards.filter((candidate) => candidate.status === status && candidate.id !== card.id).sort((a, b) => a.rank - b.rank);
+  const archiveBlockedByDraft = editingDetails || commentBusy || commentDraft.trim() !== "" || question.trim() !== ""
+    || status !== card.status || beforeCardId !== "";
   return (
     <aside className="card-details" aria-label={`Card details: ${card.title}`} onKeyDown={(event) => {
       if (event.key === "Escape") onClose();
@@ -378,32 +977,119 @@ function CardDetails({ api, project, card, board, onUpdated, onClose, onError }:
         <section className={card.attention.blocking ? "attention-panel blocking" : "attention-panel"}>
           <strong><AttentionIcon />{card.attention.blocking ? "Blocking question" : "Attention requested"}</strong>
           <p>{card.attention.question}</p>
-          <form onSubmit={(event) => { event.preventDefault(); void run(() => api.resolveAttention(project, card, answer.trim())).then((succeeded) => { if (succeeded) setAnswer(""); }); }}>
+          {!archived && <form onSubmit={(event) => { event.preventDefault(); void run(() => api.resolveAttention(project, card, answer.trim())).then((succeeded) => { if (succeeded) setAnswer(""); }); }}>
             <label>Your answer<textarea value={answer} onChange={(event) => setAnswer(event.currentTarget.value)} rows={3} required /></label>
-            <button className="primary-button" disabled={busy}>Answer and resolve</button>
-          </form>
+            <button className="primary-button" aria-disabled={busy}>Answer and resolve</button>
+          </form>}
         </section>
       )}
       {card.lastAnswer && <section className="last-answer"><span>Latest answer</span><p>{card.lastAnswer}</p></section>}
-      <section className="details-section">
+      <section className="details-section card-content">
+        <div className="details-heading"><h3>Details</h3>{!archived && !editingDetails && <button type="button" onClick={beginDetailsEdit}>Edit details</button>}</div>
+        {editingDetails ? (
+          <form onSubmit={(event) => { event.preventDefault(); saveDetails(); }} onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            detailsCancel.current?.focus();
+          }}>
+            {(detailsConflict || card.version !== detailsVersion) && (
+              <div className="inline-conflict" role="alert">
+                <span>This card changed while you were editing.</span>
+                <button type="button" aria-disabled={busy} onClick={reloadDetails}>Reload latest</button>
+              </div>
+            )}
+            {detailsError && <p className="form-error" role="alert">{detailsError}</p>}
+            <div className="form-field"><label htmlFor={descriptionId}>Description</label><textarea id={descriptionId} value={draftDescription} onChange={(event) => setDraftDescription(event.currentTarget.value)} rows={6} /></div>
+            <div className="form-field"><label htmlFor={tagsId}>Tags, one per line</label><textarea id={tagsId} value={draftTags} onChange={(event) => setDraftTags(event.currentTarget.value)} rows={4} /></div>
+            <div className="form-actions">
+              <button className="primary-button" aria-disabled={busy}>Save details</button>
+              <button ref={detailsCancel} type="button" aria-disabled={busy} onClick={() => { if (!busy) setEditingDetails(false); }}>Cancel</button>
+            </div>
+          </form>
+        ) : (
+          <>
+            {cardDescription(card)
+              ? <p className="details-copy">{cardDescription(card)}</p>
+              : <p className="empty-copy">No description yet.</p>}
+            {cardTags(card).length > 0 && <div className="tag-list" aria-label="Tags">{cardTags(card).map((tag) => <span key={tag}>{tag}</span>)}</div>}
+          </>
+        )}
+      </section>
+      <section className="details-section comments-section" aria-labelledby={`${commentId}-heading`}>
+        <div className="details-heading">
+          <h3 id={`${commentId}-heading`}>Comments <span className="comment-count">{cardCommentCount(card)}</span></h3>
+          {commentsBefore !== null && <button type="button" onClick={() => void loadComments(null)}>Latest comments</button>}
+        </div>
+        {commentsLoading && comments.length === 0 ? <p className="empty-copy">Loading comments…</p> : comments.length === 0 ? <p className="empty-copy">No comments yet.</p> : (
+          <ol className="comment-list">
+            {comments.map((comment) => (
+              <li key={comment.id}>
+                <header><strong>{comment.author === "owner" ? "Owner" : "Agent"}</strong><time dateTime={comment.createdAt}>{commentTime(comment.createdAt)}</time></header>
+                <p>{comment.body}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+        {commentsError && <p className="form-error" role="alert">{commentsError}</p>}
+        <div className="comment-pagination">
+          {nextCommentsBefore && <button type="button" aria-disabled={commentsLoading} onClick={() => { if (!commentsLoading) void loadComments(nextCommentsBefore); }}>Older comments</button>}
+          {commentsBefore !== null && latestCommentCount.current > comments.length && <span>{latestCommentCount.current} total</span>}
+        </div>
+        {!archived && <form onSubmit={(event) => { event.preventDefault(); void submitComment(); }} onKeyDown={(event) => {
+          if (event.key !== "Escape" || !commentDraft) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}>
+          <div className="form-field">
+            <label htmlFor={commentId}>Comment</label>
+            <textarea id={commentId} value={commentDraft} onChange={(event) => {
+              const value = event.currentTarget.value;
+              setCommentDraft(value);
+              if (retryComment.current?.draft !== value) retryComment.current = null;
+            }} rows={4} maxLength={8_000} />
+          </div>
+          <button className="primary-button" aria-disabled={commentBusy}>Add comment</button>
+        </form>}
+      </section>
+      {!archived && <section className="details-section">
         <h3>Position</h3>
-        <form onSubmit={(event) => { event.preventDefault(); void run(() => api.moveCard(project, card, status, beforeCardId || undefined)); }}>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            void run(() => api.moveCard(project, card, status, beforeCardId || undefined)).then((moved) => {
+              if (moved) setBeforeCardId((current) => current === beforeCardId ? "" : current);
+            });
+          }}>
           <label>Status<select value={status} onChange={(event) => { setStatus(event.currentTarget.value as Status); setBeforeCardId(""); }}>{STATUSES.map((item) => <option value={item} key={item}>{STATUS_LABEL[item]}</option>)}</select></label>
           <label>Place before<select value={beforeCardId} onChange={(event) => setBeforeCardId(event.currentTarget.value)}><option value="">End of column</option>{targetCards.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.title}</option>)}</select></label>
-          <button disabled={busy}>Move card</button>
+          <button aria-disabled={busy}>Move card</button>
         </form>
-      </section>
-      {!card.attention && (
+      </section>}
+      {!archived && !card.attention && (
         <section className="details-section">
           <h3>Request attention</h3>
           <form onSubmit={(event) => { event.preventDefault(); void run(() => api.requestAttention(project, card, question.trim(), blocking)).then((succeeded) => { if (succeeded) setQuestion(""); }); }}>
             <label>Question or issue<textarea value={question} onChange={(event) => setQuestion(event.currentTarget.value)} rows={3} required /></label>
             <label className="checkbox-label"><input type="checkbox" checked={blocking} onChange={(event) => setBlocking(event.currentTarget.checked)} /> Work cannot continue</label>
-            <button disabled={busy}>Request attention</button>
+            <button aria-disabled={busy}>Request attention</button>
           </form>
         </section>
       )}
-      <footer className="card-metadata"><span>Card {card.id}</span><span>Version {card.version}</span></footer>
+      {archived ? (
+        <section className="details-section archive-actions">
+          <h3>Archived card</h3>
+          <button className="primary-button" aria-disabled={busy} onClick={() => { if (onRestored) void run(() => api.restoreCard(project, card), onError, onRestored); }}>Restore card</button>
+        </section>
+      ) : card.status === "done" && !card.attention ? (
+        <section className="details-section archive-actions">
+          <h3>Archive</h3>
+          {archiveBlockedByDraft && <p className="empty-copy">Finish editing or clear your draft before archiving.</p>}
+          <button aria-disabled={busy || archiveBlockedByDraft} onClick={() => {
+            if (onArchived && !archiveBlockedByDraft) void run(() => api.archiveCard(project, card), onError, onArchived);
+          }}>Archive card</button>
+        </section>
+      ) : null}
+      <footer className="card-metadata"><span>Card {card.id}</span><span>Version {card.version}</span>{archived && <span>Archived</span>}</footer>
     </aside>
   );
 }
