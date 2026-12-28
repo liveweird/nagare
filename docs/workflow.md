@@ -2,7 +2,7 @@
 
 Nagare tracks work across projects without depending on an active agent session. Each project has one board. A column is a workflow status, a lane is a project-specific topic, and the order within a status is its priority across lanes.
 
-The pilot statuses are New, Accepted, Ready, In Progress, On Hold, Releasing, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts. The first handoff lets an agent register work in New and pick up a Ready card. The owner can move and reorder cards.
+The statuses are New, Accepted, Ready, In Progress, On Hold, Releasing, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts.
 
 ## Agent access
 
@@ -14,9 +14,15 @@ The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PRO
 
 Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are plain text and tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
 
+## Status and feedback
+
+The owner accepts new ideas and resolves feedback requests. Only the owner can change a New card’s status or move a card into Accepted from another status. After acceptance, agents can move cards through the workflow, including putting work On Hold, marking it Done, and reopening it. `start_card` requires Ready and moves the card to In Progress.
+
+While a blocking feedback request is open, only the owner can change the card’s status. Nonblocking questions stay attached during moves. Both owners and agents can reorder cards within their current status.
+
 ## Card and lane workflows
 
-Owners and scoped agents can reorder cards within their current status. Existing status transitions use their own permissions. To merge two cards, choose the card to keep and resolve any open question on the source first. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, and answers. The owner can restore that source independently.
+To merge two cards, choose the card to keep and resolve any open question on the source first. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, and answers. The owner can restore that source independently.
 
 Splitting keeps the original card and creates the smaller tasks in New. Children use the original lane by default. You can supply a remaining description for the original. Card operations use the current versions and apply together, so retrying with stale versions returns a conflict.
 

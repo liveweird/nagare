@@ -170,10 +170,7 @@ pub fn valid_status(status: str) -> bool {
 }
 
 pub fn may_move(actor: Actor, from: str, to: str) -> bool {
-    match actor {
-        .Owner => valid_status(to),
-        .Agent => from == "ready" && to == "in_progress",
-    }
+    valid_status(to) && (actor == .Owner || from == to || (from != "new" && to != "accepted"))
 }
 
 @derive(Copy, Eq, Show)

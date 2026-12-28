@@ -639,6 +639,58 @@ async function workflowFixture(slug, name) {
     return { params, token, create };
 }
 
+test("scoped agents move accepted work and respect acceptance and feedback gates", async () => {
+    const { params, token, create } = await workflowFixture("agent-status-check", "Agent status check");
+    const idea = await create("Ship the update", "Delivery");
+    const cardParams = { ...params, id: idea.id };
+    const rpc = await connectMcp(origin, token);
+    let id = 2;
+    const invoke = (name, args) => rpc({
+        id: id++, method: "tools/call", params: { name, arguments: { ...params, cardId: idea.id, ...args } },
+    });
+    const move = async (card, status) => {
+        const result = await invoke("move_card", { status, expectedVersion: card.version });
+        assert.notEqual(result.isError, true, JSON.stringify(result));
+        assert.equal(result.structuredContent.status, status);
+        return result.structuredContent;
+    };
+    const question = (card, blocking) => call("POST", cardPath + "/attention", {
+        token, params: cardParams, body: { expectedVersion: card.version, question: "Can we release today?", blocking },
+    });
+    const resolve = (card) => call("POST", cardPath + "/attention/resolve", {
+        token: owner, params: cardParams, body: { expectedVersion: card.version, answer: "Release today." },
+    });
+
+    for (const status of ["accepted", "ready"]) {
+        const denied = await invoke("move_card", { status, expectedVersion: idea.version });
+        assert.equal(denied.isError, true);
+        assert.match(denied.content[0].text, /Only the owner/);
+    }
+    const accepted = await call("POST", cardPath + "/move", {
+        token: owner, params: cardParams, body: { status: "accepted", expectedVersion: idea.version },
+    });
+    const premature = await invoke("start_card", { expectedVersion: accepted.version });
+    assert.equal(premature.isError, true);
+    assert.match(premature.content[0].text, /expected status/);
+    const ready = await move(accepted, "ready");
+    const started = await invoke("start_card", { expectedVersion: ready.version });
+    assert.notEqual(started.isError, true, JSON.stringify(started));
+    assert.equal(started.structuredContent.status, "in_progress");
+    const held = await move(started.structuredContent, "on_hold");
+    const nonblocking = await question(held, false);
+    const releasing = await move(nonblocking, "releasing");
+    assert.deepEqual(releasing.attention, nonblocking.attention);
+    const blocked = await question(await resolve(releasing), true);
+    const rejected = await call("POST", cardPath + "/move", {
+        token, params: cardParams, status: 409, body: { status: "done", expectedVersion: blocked.version },
+    });
+    assert.equal(rejected.type, "urn:nagare:problem:owner-feedback-required");
+    const done = await move(await resolve(blocked), "done");
+    assert.equal(done.lastAnswer, "Release today.");
+    const outside = await invoke("move_card", { project, status: "ready", expectedVersion: done.version });
+    assert.equal(outside.isError, true);
+});
+
 test("scoped agents edit, reorder, merge, split, and browse cards with retained history", async () => {
     const { params, token, create } = await workflowFixture("card-workflow-check", "Card workflow check");
     const destination = await create("Review the delivery", "Planning", { description: "Check the 50% target", tags: ["delivery"] });

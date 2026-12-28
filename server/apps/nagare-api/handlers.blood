@@ -61,6 +61,7 @@ priv struct MarkdownConfirmResponse {
 priv struct MoveRequest {
     status: str,
     @std.Json(rename: "expectedVersion") expected_version: i64,
+    @std.Json(rename: "expectedStatus") expected_status: Option<str>,
     @std.Json(rename: "beforeCardId") before_card_id: Option<str>,
 }
 
@@ -385,11 +386,18 @@ pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Respon
     let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
     let .Some(body) = json_body<MoveRequest>(req) else { return bad_request("The body must contain status and expectedVersion") }
     if !valid_status(body.status) || body.expected_version < 1 { return bad_request("The status or expectedVersion is invalid") }
+    let expected_status: Option<str> = match body.expected_status {
+        .Some(status) => {
+            if !valid_status(status) { return bad_request("expectedStatus is invalid") }
+            .Some(status)
+        },
+        .None => .None,
+    }
     let before = match parse_before_card_id(body.before_card_id) {
         .Ok(value) => value,
         .Err(()) => return bad_request("beforeCardId is invalid"),
     }
-    move_response(move_card(project, id, body.status, body.expected_version, before, principal.actor, now_ms())?)
+    move_response(move_card(project, id, body.status, body.expected_version, expected_status, before, principal.actor, now_ms())?)
 }
 
 pub fn reorder_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -498,7 +506,9 @@ priv fn move_response(outcome: MoveCard) -> http.Response {
         .CardMissing => not_found("No such card"),
         .BeforeMissing => conflict("placement-changed", "The destination card is not in the requested status"),
         .Stale => conflict("stale-card", "The card changed since it was read"),
-        .Refused => forbidden("The agent can only move a Ready card to In Progress"),
+        .WrongStatus => conflict("unexpected-card-status", "The card is not in the expected status"),
+        .AcceptanceRequired => forbidden("Only the owner can move a card out of New or into Accepted"),
+        .FeedbackBlocked => conflict("owner-feedback-required", "The card has a blocking question for the owner"),
     }
 }
 

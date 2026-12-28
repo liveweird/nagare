@@ -480,6 +480,28 @@ function buildServer(backend: BackendClient): McpServer {
   );
 
   server.registerTool(
+    "move_card",
+    {
+      title: "Change a card’s status",
+      description: "Move a card to a workflow status using its current version. The owner accepts New cards, moves cards into Accepted, and handles cards with blocking feedback requests.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        cardId: cardIdSchema,
+        status: z.enum(cardStatuses).describe("Destination status"),
+        expectedVersion: z.number().int().positive(),
+        beforeCardId: cardIdSchema.optional().describe("Place before this card in the destination status"),
+      }),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ project, cardId, status, expectedVersion, beforeCardId }) => toolResult(() => backend.moveCard(
+      project,
+      cardId,
+      { status, expectedVersion, ...(beforeCardId === undefined ? {} : { beforeCardId }) },
+    )),
+  );
+
+  server.registerTool(
     "start_card",
     {
       title: "Start a ready card",
@@ -496,7 +518,7 @@ function buildServer(backend: BackendClient): McpServer {
     async ({ project, cardId, expectedVersion, beforeCardId }) => toolResult(() => backend.moveCard(
       project,
       cardId,
-      { status: "in_progress", expectedVersion, ...(beforeCardId === undefined ? {} : { beforeCardId }) },
+      { status: "in_progress", expectedStatus: "ready", expectedVersion, ...(beforeCardId === undefined ? {} : { beforeCardId }) },
     )),
   );
 

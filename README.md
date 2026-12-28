@@ -69,7 +69,7 @@ url = "http://127.0.0.1:8076/mcp"
 bearer_token_env_var = "NAGARE_MCP_TOKEN"
 ```
 
-Start a fresh `codex` session in that terminal and use `/mcp` to check that `nagare` is available. See the [Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+Start a fresh session in that terminal with `codex --no-daemon`. This keeps the session’s MCP connection in a process that inherits the project token you exported. Each terminal can launch Codex with a different token. Use `/mcp` to check that `nagare` is available. See the [Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
 ### Claude Code
 
@@ -101,7 +101,9 @@ In either client, ask it to use Nagare’s `list_projects` tool and then `list_c
 
 ### Work with cards
 
-Call `start_card` with the current version of a Ready card. Call `request_attention` with a specific question. After an owner answers it, the card's latest answer is visible through `list_cards`.
+Use `move_card` with `project`, `cardId`, `status`, and `expectedVersion` to change the status of accepted work. Supply `beforeCardId` to place the card before another card in the destination status. `start_card` is a shortcut for moving a Ready card to In Progress. The owner accepts new ideas and handles blocking feedback. See the [status rules](docs/workflow.md#status-and-feedback).
+
+Call `request_attention` with a specific question. After an owner answers it, the card’s latest answer is visible through `list_cards`.
 
 Use `update_card_details` with the current version to update the description and tags. Use `list_comments` and `add_comment` for ordinary discussion. When retrying an `add_comment` call after a connection failure, reuse its request ID.
 

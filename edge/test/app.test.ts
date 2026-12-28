@@ -205,6 +205,7 @@ test("requires a Blood-verified agent session before MCP dispatch", async () => 
     "reorder_lanes",
     "merge_lanes",
     "split_lane",
+    "move_card",
     "start_card",
     "request_attention",
   ]);

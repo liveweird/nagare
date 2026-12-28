@@ -190,7 +190,7 @@ export class BackendClient {
   moveCard(
     project: string,
     cardId: string,
-    input: { status: "in_progress"; expectedVersion: number; beforeCardId?: string },
+    input: { status: Card["status"]; expectedVersion: number; expectedStatus?: Card["status"]; beforeCardId?: string },
   ): Promise<Card> {
     return this.#json(
       "POST",

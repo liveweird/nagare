@@ -227,9 +227,9 @@ priv fn append_patch_field(mut fields: str, name: str) {
     std.text.push(mut fields, name)
 }
 
-pub enum MoveCard { Moved(CardRow), ProjectMissing, CardMissing, BeforeMissing, Stale, Refused }
+pub enum MoveCard { Moved(CardRow), ProjectMissing, CardMissing, BeforeMissing, Stale, WrongStatus, AcceptanceRequired, FeedbackBlocked }
 
-pub fn move_card(project: str, id: i64, target: str, expected: i64, before: Option<i64>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
+pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_status: Option<str>, before: Option<i64>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -237,7 +237,9 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, before: Opti
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
-        if !may_move(actor, card.status, target) { return .Refused }
+        if (expected_status ?? card.status.clone()) != card.status { return .WrongStatus }
+        if !may_move(actor, card.status, target) { return .AcceptanceRequired }
+        if actor == .Agent && card.status != target && (card.blocking ?? false) { return .FeedbackBlocked }
         let rank: i64 = match before {
             .Some(before_id) => {
                 if before_id == id { return .BeforeMissing }

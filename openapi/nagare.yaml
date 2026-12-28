@@ -466,7 +466,10 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: moveCard
-      description: Moves a card before the given card in the destination status, or to the end of that status. An agent can start a Ready card. The owner can move or reorder any card.
+      description: >-
+        Moves a card before the given card in the destination status, or to the end of that status.
+        Only the owner can change a New card’s status or move a card into Accepted from another status.
+        A blocking feedback request reserves status changes to the owner until it is resolved.
       requestBody:
         required: true
         content:
@@ -477,9 +480,13 @@ paths:
               properties:
                 status: { $ref: '#/components/schemas/Status' }
                 expectedVersion: { $ref: '#/components/schemas/Version' }
+                expectedStatus:
+                  $ref: '#/components/schemas/Status'
+                  description: Require the card to still be in this status before moving it.
                 beforeCardId: { $ref: '#/components/schemas/CardId' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/reorder:
