@@ -1,7 +1,12 @@
 import type { AddCommentResponse, BoardResponse, Card, CommentsResponse, ProjectsResponse } from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
 
-const forwardedResponseHeaders = ["content-type", "etag", "location", "www-authenticate", "x-request-id"];
+const forwardedResponseHeaders = ["cache-control", "content-type", "etag", "location", "www-authenticate", "x-request-id"];
+
+export interface SessionResponse {
+  actor: "owner" | "agent";
+  project: string | null;
+}
 
 export class BackendError extends Error {
   constructor(
@@ -36,6 +41,10 @@ export class BackendClient {
 
   listProjects(signal?: AbortSignal): Promise<ProjectsResponse> {
     return this.#json("GET", "/api/v1/projects", undefined, signal);
+  }
+
+  session(signal?: AbortSignal): Promise<SessionResponse> {
+    return this.#json("GET", "/api/v1/session", undefined, signal);
   }
 
   getBoard(project: string): Promise<BoardResponse> {
@@ -146,6 +155,13 @@ export class BackendClient {
       }
       if (segments.length < 5 || segments[0] !== "api" || segments[1] !== "v1" || segments[2] !== "projects") return;
       const project = segments[3];
+      const revokedAgentToken = segments.length === 7
+        && segments[4] === "agent-tokens"
+        && segments[6] === "revoke";
+      if (revokedAgentToken) {
+        this.#publish({ type: "projects" });
+        return;
+      }
       const newMarkdownImport = segments.length === 6
         && segments[4] === "imports"
         && segments[5] === "markdown"

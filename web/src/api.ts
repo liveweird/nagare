@@ -1,4 +1,4 @@
-import type { Board, Card, CardComment, CommentsPage, ImportCandidate, ImportPreview, Project, Status } from "./types";
+import type { AgentToken, Board, Card, CardComment, CommentsPage, ImportCandidate, ImportPreview, Project, Status } from "./types";
 
 interface ProblemDetails {
   detail?: string;
@@ -80,6 +80,24 @@ export class NagareApi {
 
   createProject(input: Project): Promise<Project> {
     return this.request("/api/v1/projects", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  async agentTokens(project: string): Promise<AgentToken[]> {
+    return (await this.request<{ tokens: AgentToken[] }>(`/api/v1/projects/${encodeURIComponent(project)}/agent-tokens`)).tokens;
+  }
+
+  createAgentToken(project: string, label: string, signal?: AbortSignal): Promise<{ credential: AgentToken; token: string }> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/agent-tokens`, {
+      method: "POST",
+      body: JSON.stringify({ label }),
+      signal,
+    });
+  }
+
+  revokeAgentToken(project: string, id: string): Promise<AgentToken> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/agent-tokens/${encodeURIComponent(id)}/revoke`, {
+      method: "POST",
+    });
   }
 
   board(project: string): Promise<Board> {

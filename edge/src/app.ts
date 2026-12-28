@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createMcpExpressApp } from "@modelcontextprotocol/express";
@@ -11,14 +10,11 @@ import { createNagareMcpHandler } from "./mcp.js";
 
 export interface EdgeConfig {
   apiOrigin: string;
-  agentToken: string;
   webRoot: string;
   fetchImpl?: typeof fetch;
 }
 
 export function createApp(config: EdgeConfig) {
-  if (config.agentToken.length < 16) throw new Error("NAGARE_AGENT_TOKEN must contain at least 16 characters");
-
   const fetchImpl = config.fetchImpl ?? fetch;
   const app = createMcpExpressApp({
     host: "0.0.0.0",
@@ -31,7 +27,7 @@ export function createApp(config: EdgeConfig) {
   });
   const publish = (invalidation: BoardInvalidation) => eventHub.publish(invalidation);
   const backend = new BackendClient(config.apiOrigin, "", fetchImpl, publish);
-  const mcpHandler = createNagareMcpHandler(config.apiOrigin, config.agentToken, fetchImpl, publish);
+  const mcpHandler = createNagareMcpHandler(config.apiOrigin, fetchImpl, publish);
   const nodeMcpHandler = toNodeHandler(mcpHandler);
 
   app.use((_request, response, next) => {
@@ -67,7 +63,7 @@ export function createApp(config: EdgeConfig) {
     }
   });
 
-  app.all("/mcp", requireAgentToken(config.agentToken), (request, response) => {
+  app.all("/mcp", requireAgentSession(config.apiOrigin, fetchImpl), (request, response) => {
     void nodeMcpHandler(request, response, request.body);
   });
 
@@ -146,17 +142,38 @@ export function createApp(config: EdgeConfig) {
   };
 }
 
-function requireAgentToken(expectedToken: string) {
-  return (request: Request, response: Response, next: NextFunction): void => {
+function requireAgentSession(apiOrigin: string, fetchImpl: typeof fetch) {
+  return async (request: Request, response: Response, next: NextFunction): Promise<void> => {
     const authorization = request.header("authorization");
-    const token = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : "";
-    if (!safeEqual(token, expectedToken)) {
-      response.setHeader("WWW-Authenticate", 'Bearer realm="Nagare MCP", error="invalid_token"');
-      response.status(401).json({ error: "invalid_token" });
+    if (authorization === undefined || !authorization.startsWith("Bearer ") || authorization.length === "Bearer ".length) {
+      invalidMcpToken(response);
       return;
     }
-    next();
+    try {
+      const session = await new BackendClient(apiOrigin, authorization, fetchImpl).session(AbortSignal.timeout(5_000));
+      if (session.actor !== "agent" || typeof session.project !== "string") {
+        invalidMcpToken(response);
+        return;
+      }
+      next();
+    } catch (error) {
+      if (error instanceof BackendError && error.status === 401) {
+        invalidMcpToken(response);
+        return;
+      }
+      response.status(502).type("application/problem+json").json({
+        type: "about:blank",
+        title: "Bad Gateway",
+        status: 502,
+        detail: "The Nagare API could not validate the MCP credential",
+      });
+    }
   };
+}
+
+function invalidMcpToken(response: Response): void {
+  response.setHeader("WWW-Authenticate", 'Bearer realm="Nagare MCP", error="invalid_token"');
+  response.status(401).json({ error: "invalid_token" });
 }
 
 function requireSameLoopbackOrigin(request: Request, response: Response, next: NextFunction): void {
@@ -171,10 +188,4 @@ function requireSameLoopbackOrigin(request: Request, response: Response, next: N
     return;
   }
   next();
-}
-
-function safeEqual(actual: string, expected: string): boolean {
-  const actualBytes = Buffer.from(actual);
-  const expectedBytes = Buffer.from(expected);
-  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
 }

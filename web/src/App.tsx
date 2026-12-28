@@ -4,6 +4,7 @@ import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
 import { AttentionIcon, ChevronIcon, HistoryIcon, MenuIcon, PlusIcon, QuestionIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
+import { ProjectAgentTokens } from "./ProjectAgentTokens";
 import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type ImportCandidate, type ImportPreview, type ImportSkip, type Project, type Status } from "./types";
 
 type View = { type: "needs" } | { type: "board"; project: string } | { type: "archive"; project: string } | { type: "changelog" };
@@ -239,10 +240,13 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   const [railOpen, setRailOpen] = useState(false);
   const [view, setView] = useState<View>({ type: "needs" });
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [agentTokensProject, setAgentTokensProject] = useState<Project | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const api = useMemo(() => new NagareApi(token), [token]);
   const workspace = useWorkspace(api);
   const viewRef = useRef(view);
+  const ownerMenu = useRef<HTMLDetailsElement>(null);
+  const ownerMenuTrigger = useRef<HTMLElement>(null);
   viewRef.current = view;
 
   useEffect(() => {
@@ -322,6 +326,7 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   }, [api, authenticated, onInvalid, refreshWorkspace, workspace.loadArchive, workspace.loadBoard]);
 
   const selectProject = (slug: string) => {
+    setAgentTokensProject(null);
     setView({ type: "board", project: slug });
     setSelectedCardId(null);
     setRailOpen(false);
@@ -329,6 +334,7 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   };
 
   const openNeeds = () => {
+    setAgentTokensProject(null);
     setView({ type: "needs" });
     setSelectedCardId(null);
     setRailOpen(false);
@@ -336,6 +342,7 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   };
 
   const openArchive = (slug: string) => {
+    setAgentTokensProject(null);
     setView({ type: "archive", project: slug });
     setSelectedCardId(null);
     setRailOpen(false);
@@ -370,12 +377,16 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
         <div className="topbar-context">
           {currentProject ? <><span className="context-divider" /> <span>{currentProject.name}</span></> : null}
         </div>
-        <details className="account-menu">
-          <summary aria-label="Owner details"><UserIcon /><span>Owner</span></summary>
+        <details ref={ownerMenu} className="account-menu">
+          <summary ref={ownerMenuTrigger} aria-label="Owner details"><UserIcon /><span>Owner</span></summary>
           <div className="account-popover">
             <strong>Local owner</strong>
             <span>Connected to this Nagare instance</span>
             <AppearanceControl />
+            {view.type === "board" && currentProject && <button onClick={() => {
+              ownerMenu.current?.removeAttribute("open");
+              setAgentTokensProject(currentProject);
+            }}>Agent tokens</button>}
             <button onClick={onDisconnect}>Disconnect</button>
           </div>
         </details>
@@ -446,6 +457,10 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
         )}
         {workspace.loading && workspace.projects.length === 0 && <div className="loading-state" role="status">Loading projects…</div>}
       </main>
+      {agentTokensProject && <ProjectAgentTokens key={agentTokensProject.slug} api={api} project={agentTokensProject} onClose={() => {
+        setAgentTokensProject(null);
+        window.setTimeout(() => ownerMenuTrigger.current?.focus(), 0);
+      }} />}
     </div>
   );
 }

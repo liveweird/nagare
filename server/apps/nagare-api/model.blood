@@ -21,6 +21,24 @@ pub struct ProjectResponse { pub slug: str, pub name: str }
 pub struct ProjectListResponse { pub projects: Vec<ProjectResponse> }
 
 @derive(std.Json)
+pub struct SessionResponse { pub actor: str, pub project: Option<str> }
+
+@derive(std.Json)
+pub struct AgentTokenResponse {
+    pub id: str,
+    pub project: str,
+    pub label: str,
+    @std.Json(rename: "createdAt") pub created_at: str,
+    @std.Json(rename: "revokedAt") pub revoked_at: Option<str>,
+}
+
+@derive(std.Json)
+pub struct AgentTokenListResponse { pub tokens: Vec<AgentTokenResponse> }
+
+@derive(std.Json)
+pub struct AgentTokenCreatedResponse { pub credential: AgentTokenResponse, pub token: str }
+
+@derive(std.Json)
 pub struct AttentionResponse {
     pub question: str,
     pub blocking: bool,
@@ -69,6 +87,18 @@ pub struct CommentChangeResponse { pub comment: CommentResponse, pub card: CardR
 pub struct ProjectRow { pub id: i64, pub slug: str, pub name: str }
 
 @derive(sql.Row)
+pub struct AgentPrincipalRow { pub project: str }
+
+@derive(sql.Row)
+pub struct AgentTokenRow {
+    pub id: i64,
+    pub project: str,
+    pub label: str,
+    pub created_at: str,
+    pub revoked_at: Option<str>,
+}
+
+@derive(sql.Row)
 pub struct CardRow {
     pub id: i64,
     pub title: str,
@@ -98,6 +128,13 @@ pub struct CommentRow {
 
 pub fn actor_name(actor: Actor) -> str {
     match actor { .Owner => "owner", .Agent => "agent" }
+}
+
+pub fn agent_token_response(row: AgentTokenRow) -> AgentTokenResponse {
+    AgentTokenResponse {
+        id: "${row.id}", project: row.project.clone(), label: row.label.clone(),
+        created_at: row.created_at.clone(), revoked_at: row.revoked_at.clone(),
+    }
 }
 
 pub fn card_response(row: CardRow) -> Option<CardResponse> {

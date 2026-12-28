@@ -1,7 +1,7 @@
 /// The HTTP application shared by the browser gateway and MCP adapter.
 namespace nagare_api
 
-pub layer NagareApp(move routes: Vec<RouteSpec>, move owner_token: str, move agent_token: str, move agent_project: str): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+pub layer NagareApp(move routes: Vec<RouteSpec>, move owner_token: str, move agent_token: str, move agent_project: str): http.App needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..routes.len() { builder.add(routes[i].method, routes[i].path, i.to_u32())? }
     }
@@ -17,16 +17,20 @@ pub layer NagareApp(move routes: Vec<RouteSpec>, move owner_token: str, move age
     }
 }
 
-priv fn dispatch(route: RouteSpec, req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn dispatch(route: RouteSpec, req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if route.op == .Healthz { return healthz() }
     if req.body_bytes().len() > 0 && media_type(req.header("Content-Type") ?? "") != "application/json" {
         return http.problem(415, "The body must be application/json")
     }
-    let .Some(principal) = authenticate(req, owner_token, agent_token, agent_project) else { return unauthorized() }
+    let .Some(principal) = authenticate(req, owner_token, agent_token, agent_project)? else { return unauthorized() }
     match route.op {
         .Healthz => healthz(),
+        .GetSession => get_session(principal),
         .ListProjects => list_projects(principal)?,
         .CreateProject => create_project(principal, req)?,
+        .ListAgentTokens => list_agent_tokens_handler(principal, req)?,
+        .CreateAgentToken => create_agent_token_handler(principal, req)?,
+        .RevokeAgentToken => revoke_agent_token_handler(principal, req)?,
         .GetBoard => get_board(principal, req)?,
         .GetArchive => get_archive(principal, req)?,
         .PreviewMarkdown => preview_markdown_handler(principal, req)?,

@@ -21,6 +21,17 @@ paths:
                 properties:
                   status: { const: ok }
         default: { $ref: '#/components/responses/Problem' }
+  /api/v1/session:
+    get:
+      operationId: getSession
+      description: Returns the caller's role and, for an agent, its project scope.
+      responses:
+        '200':
+          description: The authenticated caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects:
     get:
       operationId: listProjects
@@ -51,6 +62,69 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/agent-tokens:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listAgentTokens
+      description: Requires the owner credential. Includes revoked tokens and returns metadata only.
+      responses:
+        '200':
+          description: Agent token metadata for the project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens]
+                properties:
+                  tokens:
+                    type: array
+                    items: { $ref: '#/components/schemas/AgentToken' }
+        default: { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createAgentToken
+      description: Requires the owner credential. Each call creates a new token scoped to this project. Save the secret from the response because it cannot be retrieved again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label: { $ref: '#/components/schemas/AgentTokenLabel' }
+      responses:
+        '201':
+          description: The new token and its metadata. This response is the only time the secret is available.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credential, token]
+                properties:
+                  credential: { $ref: '#/components/schemas/AgentToken' }
+                  token: { type: string, pattern: '^nagare_agent_[0-9a-f]{64}$' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/agent-tokens/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/AgentTokenId' }
+    post:
+      operationId: revokeAgentToken
+      description: Requires the owner credential. Revokes the token for subsequent authentication. Repeating the request preserves the original revocation time.
+      responses:
+        '200':
+          description: Metadata for the revoked token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentToken' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/events:
     get:
@@ -392,6 +466,34 @@ components:
       properties:
         slug: { $ref: '#/components/schemas/ProjectSlug' }
         name: { type: string, minLength: 1, maxLength: 100 }
+    Session:
+      type: object
+      required: [actor, project]
+      properties:
+        actor: { enum: [owner, agent] }
+        project:
+          anyOf:
+            - $ref: '#/components/schemas/ProjectSlug'
+            - type: 'null'
+    AgentTokenId:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      maxLength: 19
+    AgentTokenLabel:
+      type: string
+      minLength: 1
+      maxLength: 80
+      description: A single-line label. Surrounding whitespace is trimmed.
+    AgentToken:
+      type: object
+      additionalProperties: false
+      required: [id, project, label, createdAt, revokedAt]
+      properties:
+        id: { $ref: '#/components/schemas/AgentTokenId' }
+        project: { $ref: '#/components/schemas/ProjectSlug' }
+        label: { $ref: '#/components/schemas/AgentTokenLabel' }
+        createdAt: { type: string, format: date-time }
+        revokedAt: { type: ['string', 'null'], format: date-time }
     CardId:
       type: string
       minLength: 1

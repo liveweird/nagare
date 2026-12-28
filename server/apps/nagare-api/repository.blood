@@ -19,6 +19,33 @@ pub fn projects_for(principal: Principal) -> Vec<ProjectRow> needs { sql.Db } fa
     }
 }
 
+pub fn agent_principal_for_digest(digest: str) -> Option<AgentPrincipalRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.slug AS project FROM project_agent_tokens AS t JOIN projects AS p ON p.id = t.project_id WHERE t.token_digest = $digest AND t.revoked_at IS NULL".query_opt<AgentPrincipalRow>()?
+}
+
+pub fn agent_tokens_for(project: str) -> Option<Vec<AgentTokenRow>> needs { sql.Db } fails { sql.Error } {
+    let exists = project_exists(project)?
+    if !exists { return .None }
+    .Some(sql"SELECT t.id, p.slug AS project, t.label, to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(t.revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS revoked_at FROM project_agent_tokens AS t JOIN projects AS p ON p.id = t.project_id WHERE p.slug = $project ORDER BY t.id".query_as<AgentTokenRow>()?)
+}
+
+pub fn project_exists(project: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM projects WHERE slug = $project)".scalar<bool>()?
+}
+
+pub enum AddAgentToken { Added(AgentTokenRow), ProjectMissing }
+
+pub fn add_agent_token(project: str, label: str, digest: str) -> AddAgentToken needs { sql.Db } fails { sql.Error } {
+    let project_id: Option<i64> = sql"SELECT id FROM projects WHERE slug = $project".scalar_opt<i64>()?
+    let .Some(pid) = project_id else { return .ProjectMissing }
+    let row: AgentTokenRow = sql"INSERT INTO project_agent_tokens (project_id, label, token_digest, created_at) VALUES ($pid, $label, $digest, clock_timestamp()) RETURNING id, CAST($project AS text) AS project, label, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS revoked_at".query_one<AgentTokenRow>()?
+    .Added(row)
+}
+
+pub fn revoke_agent_token(project: str, id: i64) -> Option<AgentTokenRow> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE project_agent_tokens AS t SET revoked_at = COALESCE(t.revoked_at, clock_timestamp()) FROM projects AS p WHERE p.id = t.project_id AND p.slug = $project AND t.id = $id RETURNING t.id, p.slug AS project, t.label, to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(t.revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS revoked_at".query_opt<AgentTokenRow>()?
+}
+
 pub enum AddProject { Added(ProjectRow), Taken }
 
 pub fn add_project(slug: str, name: str, _now: i64) -> AddProject needs { sql.Db } fails { sql.Error } {

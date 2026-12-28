@@ -8,6 +8,14 @@ export interface Project {
   name: string;
 }
 
+export interface AgentToken {
+  id: string;
+  project: string;
+  label: string;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
 export interface Attention {
   question: string;
   blocking: boolean;

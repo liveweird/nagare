@@ -51,11 +51,15 @@ const cardSchema = z.object({
 
 export function createNagareMcpHandler(
   apiOrigin: string,
-  agentToken: string,
   fetchImpl: typeof fetch = fetch,
   publish: (invalidation: BoardInvalidation) => void = () => {},
 ) {
-  return createMcpHandler(() => buildServer(new BackendClient(apiOrigin, `Bearer ${agentToken}`, fetchImpl, publish)));
+  return createMcpHandler(context => buildServer(new BackendClient(
+    apiOrigin,
+    context.requestInfo?.headers.get("authorization") ?? "",
+    fetchImpl,
+    publish,
+  )));
 }
 
 function buildServer(backend: BackendClient): McpServer {

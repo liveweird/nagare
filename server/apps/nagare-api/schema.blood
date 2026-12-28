@@ -8,6 +8,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 3, name: "card_comments", up: CARD_COMMENTS },
         sql.Migration { version: 4, name: "card_archive", up: CARD_ARCHIVE },
         sql.Migration { version: 5, name: "markdown_imports", up: MARKDOWN_IMPORTS },
+        sql.Migration { version: 6, name: "project_agent_tokens", up: PROJECT_AGENT_TOKENS },
     ]
 }
 
@@ -93,4 +94,18 @@ CREATE TABLE markdown_imports (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (project_id, request_id)
 );
+"#
+
+priv const PROJECT_AGENT_TOKENS: str = r#"
+CREATE TABLE project_agent_tokens (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    label VARCHAR(80) NOT NULL CHECK (char_length(label) BETWEEN 1 AND 80),
+    token_digest CHAR(64) NOT NULL CHECK (token_digest ~ '^[0-9a-f]{64}$'),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX project_agent_tokens_digest ON project_agent_tokens(token_digest);
+CREATE INDEX project_agent_tokens_project_listing
+    ON project_agent_tokens(project_id, id);
 "#

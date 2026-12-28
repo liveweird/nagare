@@ -8,6 +8,10 @@ const card: Card = {
   description: "Release the current build.", tags: ["release"], attention: null, commentCount: 2,
 };
 
+function jsonResponse(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+}
+
 describe("NagareApi", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -84,6 +88,29 @@ describe("NagareApi", () => {
     }));
     expect(fetch).toHaveBeenNthCalledWith(3, "/api/v1/projects/a%2Fb/cards/c1/restore", expect.objectContaining({
       method: "POST", body: JSON.stringify({ expectedVersion: 3 }),
+    }));
+  });
+
+  it("manages project agent tokens with encoded route inputs", async () => {
+    const active = { id: "token/1", project: "a/b", label: "Release agent", createdAt: "2026-12-28T08:00:00Z", revokedAt: null };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ tokens: [active] }))
+      .mockResolvedValueOnce(jsonResponse({ credential: active, token: "nagare_agent_secret" }, 201))
+      .mockResolvedValueOnce(jsonResponse({ ...active, revokedAt: "2026-12-28T09:00:00Z" }));
+    vi.stubGlobal("fetch", fetch);
+    const api = new NagareApi("owner-secret");
+    const createController = new AbortController();
+
+    expect(await api.agentTokens("a/b")).toEqual([active]);
+    await api.createAgentToken("a/b", "Release agent", createController.signal);
+    await api.revokeAgentToken("a/b", "token/1");
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/agent-tokens", expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/agent-tokens", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ label: "Release agent" }), signal: createController.signal,
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(3, "/api/v1/projects/a%2Fb/agent-tokens/token%2F1/revoke", expect.objectContaining({
+      method: "POST",
     }));
   });
 

@@ -88,9 +88,42 @@ test("relays browser API authorization to the fixed backend", async () => {
   assert.equal(received.path, "/api/v1/projects");
 });
 
-test("requires the configured agent token before MCP dispatch", async () => {
+test("forwards cache policy for one-time agent token responses", async () => {
+  const api = express();
+  api.use(express.json());
+  api.post("/api/v1/projects/:project/agent-tokens", (_request, response) => {
+    response.setHeader("Cache-Control", "no-store");
+    response.status(201).json({ id: "7", token: "one-time-token-value" });
+  });
   const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
-  const { origin } = await startEdge(webRoot, "http://127.0.0.1:9");
+  const { origin } = await startEdge(webRoot, await listen(api));
+  const response = await fetch(`${origin}/api/v1/projects/nagare/agent-tokens`, {
+    method: "POST",
+    headers: { authorization: "Bearer owner-secret", "content-type": "application/json" },
+    body: JSON.stringify({ label: "local coding agent" }),
+  });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("requires a Blood-verified agent session before MCP dispatch", async () => {
+  const ownerToken = "test-owner-token-is-long-enough";
+  const api = express();
+  let sessionRequests = 0;
+  api.get("/api/v1/session", (request, response) => {
+    sessionRequests += 1;
+    if (request.header("authorization") === `Bearer ${agentToken}`) {
+      response.json({ actor: "agent", project: "nagare" });
+      return;
+    }
+    if (request.header("authorization") === `Bearer ${ownerToken}`) {
+      response.json({ actor: "owner", project: null });
+      return;
+    }
+    response.status(401).json({ title: "Unauthorized", status: 401 });
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api));
   const request = {
     method: "tools/list",
     jsonrpc: "2.0",
@@ -103,6 +136,44 @@ test("requires the configured agent token before MCP dispatch", async () => {
     body: JSON.stringify(request),
   });
   assert.equal(denied.status, 401);
+  assert.match(denied.headers.get("www-authenticate") ?? "", /invalid_token/);
+  assert.equal(sessionRequests, 0);
+
+  const nonBearer = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Basic ${agentToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(request),
+  });
+  assert.equal(nonBearer.status, 401);
+  assert.equal(sessionRequests, 0);
+
+  const invalid = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: "Bearer invalid-agent-token",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(request),
+  });
+  assert.equal(invalid.status, 401);
+  assert.match(invalid.headers.get("www-authenticate") ?? "", /invalid_token/);
+
+  const owner = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${ownerToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(request),
+  });
+  assert.equal(owner.status, 401);
+  assert.match(owner.headers.get("www-authenticate") ?? "", /invalid_token/);
 
   const allowed = await fetch(`${origin}/mcp`, {
     method: "POST",
@@ -126,6 +197,32 @@ test("requires the configured agent token before MCP dispatch", async () => {
     "start_card",
     "request_attention",
   ]);
+  assert.equal(sessionRequests, 3);
+});
+
+test("fails closed without exposing details when session validation fails upstream", async () => {
+  const api = express();
+  api.get("/api/v1/session", (_request, response) => {
+    response.status(503).json({ detail: "database password should not escape" });
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api));
+  const response = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${agentToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ method: "tools/list", jsonrpc: "2.0", id: 1 }),
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), {
+    type: "about:blank",
+    title: "Bad Gateway",
+    status: 502,
+    detail: "The Nagare API could not validate the MCP credential",
+  });
 });
 
 test("lists and adds card comments through the scoped MCP backend", async () => {
@@ -136,6 +233,7 @@ test("lists and adds card comments through the scoped MCP backend", async () => 
   const createdAt = "2026-12-28T05:30:00.000Z";
   const api = express();
   api.use(express.json());
+  allowAgentSessions(api);
   api.get("/api/v1/projects/:project/cards/:id/comments", (request, response) => {
     listAuthorization = request.header("authorization");
     listBefore = typeof request.query.before === "string" ? request.query.before : undefined;
@@ -188,35 +286,47 @@ test("lists and adds card comments through the scoped MCP backend", async () => 
   assert.deepEqual(addedBody, { body: "😀".repeat(4_000), requestId: "comment.retry-1" });
 });
 
-test("forwards the verified agent token when a tool calls the API", async () => {
-  let authorization: string | undefined;
+test("validates and forwards each request's exact agent credential", async () => {
+  const secondAgentToken = "another-project-agent-token";
+  const sessionAuthorizations: (string | undefined)[] = [];
+  const toolAuthorizations: (string | undefined)[] = [];
   const api = express();
+  api.get("/api/v1/session", (request, response) => {
+    sessionAuthorizations.push(request.header("authorization"));
+    response.json({
+      actor: "agent",
+      project: request.header("authorization") === `Bearer ${agentToken}` ? "nagare" : "other",
+    });
+  });
   api.get("/api/v1/projects", (request, response) => {
-    authorization = request.header("authorization");
+    toolAuthorizations.push(request.header("authorization"));
     response.json({ projects: [{ slug: "nagare", name: "Nagare" }] });
   });
   const apiOrigin = await listen(api);
   const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
   const { origin } = await startEdge(webRoot, apiOrigin);
 
-  const response = await fetch(`${origin}/mcp`, {
-    method: "POST",
-    headers: {
-      accept: "application/json, text/event-stream",
-      authorization: `Bearer ${agentToken}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      method: "tools/call",
-      jsonrpc: "2.0",
-      id: 2,
-      params: { name: "list_projects", arguments: {} },
-    }),
-  });
-  assert.equal(response.status, 200);
-  const body = await readMcpJson(response) as { result?: { structuredContent?: unknown } };
-  assert.deepEqual(body.result?.structuredContent, { projects: [{ slug: "nagare", name: "Nagare" }] });
-  assert.equal(authorization, `Bearer ${agentToken}`);
+  for (const [id, token] of [agentToken, secondAgentToken].entries()) {
+    const response = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        method: "tools/call",
+        jsonrpc: "2.0",
+        id: id + 2,
+        params: { name: "list_projects", arguments: {} },
+      }),
+    });
+    assert.equal(response.status, 200);
+    const body = await readMcpJson(response) as { result?: { structuredContent?: unknown } };
+    assert.deepEqual(body.result?.structuredContent, { projects: [{ slug: "nagare", name: "Nagare" }] });
+  }
+  assert.deepEqual(sessionAuthorizations, [`Bearer ${agentToken}`, `Bearer ${secondAgentToken}`]);
+  assert.deepEqual(toolAuthorizations, [`Bearer ${agentToken}`, `Bearer ${secondAgentToken}`]);
 });
 
 test("streams authorized invalidations for HTTP and MCP writes", async () => {
@@ -228,6 +338,7 @@ test("streams authorized invalidations for HTTP and MCP writes", async () => {
   let nextCardId = 1;
   const api = express();
   api.use(express.json());
+  allowAgentSessions(api);
   api.get("/api/v1/projects", (request, response) => {
     const visible = request.header("authorization") === `Bearer ${agentToken}`
       ? [["nagare", "Nagare"]]
@@ -447,7 +558,7 @@ test("closing the gateway aborts an event stream waiting for authorization", asy
     response.json({ projects: [] });
   });
   const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
-  const edge = createApp({ apiOrigin: await listen(api), agentToken, webRoot });
+  const edge = createApp({ apiOrigin: await listen(api), webRoot });
   const origin = await listen(edge.app);
   const pending = fetch(`${origin}/api/v1/events`, { headers: { authorization: "Bearer owner" } });
   await started;
@@ -496,6 +607,25 @@ test("publishes only committed, recognized mutations", async () => {
   assert.deepEqual(await faultyObserver.createCard("nagare", { title: "Still succeeds" }), { id: "2" });
 });
 
+test("publishes project reauthorization only after a successful agent token revoke", async () => {
+  const published: BoardInvalidation[] = [];
+  const responses = [
+    new Response(JSON.stringify({ title: "Conflict" }), { status: 409, headers: { "content-type": "application/problem+json" } }),
+    new Response(JSON.stringify({ id: "7", revokedAt: "2026-12-28T12:00:00Z" }), { status: 200, headers: { "content-type": "application/json" } }),
+  ];
+  const backend = new BackendClient(
+    "http://api.example",
+    "Bearer owner",
+    async () => responses.shift() ?? new Response(null, { status: 500 }),
+    event => published.push(event),
+  );
+
+  await backend.relay("/api/v1/projects/nagare/agent-tokens/7/revoke", { method: "POST" });
+  await backend.relay("/api/v1/projects/nagare/agent-tokens/7/revoke", { method: "POST" });
+
+  assert.deepEqual(published, [{ type: "projects" }]);
+});
+
 test("publishes only a newly committed Markdown import", async () => {
   const published: BoardInvalidation[] = [];
   const responses = [
@@ -522,8 +652,18 @@ test("publishes only a newly committed Markdown import", async () => {
 });
 
 async function startEdge(webRoot: string, apiOrigin: string): Promise<{ origin: string }> {
-  const edge = createApp({ apiOrigin, agentToken, webRoot });
+  const edge = createApp({ apiOrigin, webRoot });
   return { origin: await listen(edge.app, edge.close) };
+}
+
+function allowAgentSessions(api: express.Express): void {
+  api.get("/api/v1/session", (request, response) => {
+    if (request.header("authorization") === `Bearer ${agentToken}`) {
+      response.json({ actor: "agent", project: "nagare" });
+      return;
+    }
+    response.status(401).json({ title: "Unauthorized", status: 401 });
+  });
 }
 
 async function listen(app: express.Express, onClose?: () => Promise<void>): Promise<string> {

@@ -57,4 +57,14 @@ assert.deepEqual((await receipt.json()).cardIds, [original.id]);
 const afterRetryResponse = await fetch(importProject + "/board", { headers: importHeaders, signal: AbortSignal.timeout(10_000) });
 assert.equal(afterRetryResponse.status, 200);
 assert.deepEqual(await afterRetryResponse.json(), beforeRetry);
-console.log("Active and archived cards, details, answers, comments, and import receipts survived recreating the containers.");
+
+const tokens = await fetch("http://127.0.0.1:8080/api/v1/projects/token-first-project/agent-tokens", {
+    headers: importHeaders,
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(tokens.status, 200);
+const credentials = (await tokens.json()).tokens;
+assert.ok(credentials.find((entry) => entry.label === "First coding agent")?.revokedAt);
+assert.equal(credentials.find((entry) => entry.label === "Spare coding agent")?.revokedAt, null);
+assert.ok(credentials.every((entry) => !Object.hasOwn(entry, "token")));
+console.log("Cards, attention history, comments, import receipts, and agent credential metadata survived recreating the containers.");

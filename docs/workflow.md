@@ -4,6 +4,12 @@ Nagare tracks work across projects without depending on an active agent session.
 
 The pilot statuses are New, Accepted, Ready, In Progress, On Hold, Releasing, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts. The first handoff lets an agent register work in New and pick up a Ready card. The owner can move and reorder cards.
 
+## Agent access
+
+The owner can create, list, and revoke named agent tokens on each project board. A managed token has one project scope for its entire lifetime and has the usual agent permissions in that project. The token is shown only when created. Its digest, label, and lifecycle timestamps are persisted. Revocation blocks subsequent authentication and leaves a record in the project’s token list.
+
+The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PROJECT`. Restoring a database backup restores the managed tokens’ state at the time of the backup. Review restored credentials and revoke any that should no longer work.
+
 ## Card details
 
 Owners and agents can set descriptions and tags on cards in projects they can access. Descriptions are plain text. Tags are ordered labels. A details edit uses the current card version and preserves its rank, status age, and attention history.

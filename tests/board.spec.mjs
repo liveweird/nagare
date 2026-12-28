@@ -387,3 +387,63 @@ test("appearance stays active on the page when browser storage is blocked", asyn
     await expect(appearance).toHaveValue("dark");
     await expect(canvas).toHaveCSS("background-color", "rgb(16, 25, 30)");
 });
+
+test("the owner can issue, copy once, and revoke a token on its project board", async ({ page, context, request }) => {
+    const first = { slug: "browser-token-board", name: "Token management board" };
+    const second = { slug: "browser-other-token-board", name: "Other token management board" };
+    const cardTitle = "Keep card details open while managing agent access";
+    const label = "Claude Code browser test";
+    for (const data of [first, second]) {
+        const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data });
+        expect(created.status()).toBe(201);
+    }
+    const created = await request.post(`${origin}/api/v1/projects/${first.slug}/cards`, {
+        headers: ownerHeaders, data: { title: cardTitle, lane: "Quality" },
+    });
+    expect(created.status()).toBe(201);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+
+    await openOwnerBoard(page);
+    await page.getByRole("button", { name: first.name, exact: true }).click();
+    await page.getByRole("button", { name: "Open " + cardTitle, exact: true }).click();
+    const ownerMenu = page.getByLabel("Owner details", { exact: true });
+    async function openTokens(name) {
+        if (!(await ownerMenu.evaluate((summary) => summary.parentElement.open))) await ownerMenu.press("Enter");
+        await page.getByRole("button", { name: "Agent tokens", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "Agent tokens for " + name, exact: true });
+        await expect(dialog).toBeVisible();
+        return dialog;
+    }
+
+    const dialog = await openTokens(first.name);
+    await expect(dialog.getByLabel("MCP URL", { exact: true })).toHaveValue(`${origin}/mcp`);
+    await dialog.getByLabel("Label", { exact: true }).fill(label);
+    await dialog.getByRole("button", { name: "Create token", exact: true }).click();
+    const secret = dialog.getByLabel("Agent token", { exact: true });
+    await expect(secret).toBeVisible();
+    expect(await secret.evaluate((input) => /^nagare_agent_[0-9a-f]{64}$/.test(input.value))).toBe(true);
+    await dialog.getByRole("button", { name: "Copy agent token", exact: true }).click();
+    await expect.poll(() => secret.evaluate(async (input) => (await navigator.clipboard.readText()) === input.value)).toBe(true);
+    await expect(dialog.getByText("Agent token copied.", { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 700 });
+    expect(await dialog.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.bottom <= window.innerHeight;
+    })).toBe(true);
+    await dialog.getByRole("button", { name: "Close agent tokens", exact: true }).click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.getByRole("complementary", { name: "Card details: " + cardTitle })).toBeVisible();
+
+    await page.getByRole("button", { name: second.name, exact: true }).click();
+    const other = await openTokens(second.name);
+    await expect(other.getByText(label, { exact: true })).toHaveCount(0);
+    await other.getByRole("button", { name: "Close agent tokens", exact: true }).click();
+
+    await page.getByRole("button", { name: first.name, exact: true }).click();
+    const reopened = await openTokens(first.name);
+    await expect(reopened.getByText(label, { exact: true })).toBeVisible();
+    await expect(reopened.getByLabel("Agent token", { exact: true })).toHaveCount(0);
+    page.once("dialog", (confirmation) => confirmation.accept());
+    await reopened.getByRole("button", { name: "Revoke " + label, exact: true }).click();
+    await expect(reopened.getByText("Revoked", { exact: true })).toBeVisible();
+});

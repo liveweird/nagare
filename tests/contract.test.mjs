@@ -13,6 +13,8 @@ const projectPath = "/api/v1/projects/{project}";
 const cardPath = projectPath + "/cards/{id}";
 const commentsPath = cardPath + "/comments";
 const markdownImportPath = projectPath + "/imports/markdown";
+const agentTokensPath = projectPath + "/agent-tokens";
+const revokeTokenPath = agentTokensPath + "/{id}/revoke";
 
 const contract = await SwaggerParser.validate("/app/openapi/nagare.yaml");
 const validator = new Ajv2020({ allErrors: true });
@@ -38,12 +40,16 @@ async function call(method, route, { token, status = 200, params = {}, query = {
         signal: AbortSignal.timeout(10_000),
     });
     const text = await response.text();
-    assert.equal(response.status, status, method + " " + path + " returned " + text);
+    const details = route.startsWith(agentTokensPath) ? "" : " returned " + text;
+    assert.equal(response.status, status, method + " " + path + details);
+    if (route === agentTokensPath && method === "POST" && status === 201) {
+        assert.equal(response.headers.get("cache-control"), "no-store");
+    }
     const mediaType = status < 400 ? "application/json" : "application/problem+json";
     assert.equal(response.headers.get("content-type")?.split(";")[0], mediaType);
     const data = JSON.parse(text);
     const described = operation.responses[status] ?? operation.responses.default;
-    assert.ok(validator.validate(described.content[mediaType].schema, data), validator.errorsText() + " for " + text);
+    assert.ok(validator.validate(described.content[mediaType].schema, data), validator.errorsText() + details);
     return data;
 }
 
@@ -559,4 +565,63 @@ test("gateway rejects a browser request from another origin", async () => {
         });
         assert.equal(response.status, 403);
     }
+});
+
+test("owner-managed tokens isolate projects over HTTP and MCP and revoke independently", async (t) => {
+    const first = { project: "token-first-project" };
+    const second = { project: "token-second-project" };
+    for (const [params, name] of [[first, "First token project"], [second, "Second token project"]]) {
+        await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug: params.project, name } });
+    }
+    assert.deepEqual(await call("GET", "/api/v1/session", { token: owner }), { actor: "owner", project: null });
+    assert.deepEqual(await call("GET", "/api/v1/session", { token: agent }), { actor: "agent", project });
+
+    const create = (params, label) => call("POST", agentTokensPath, { token: owner, status: 201, params, body: { label } });
+    await call("GET", agentTokensPath, { token: owner, status: 404, params: { project: "unknown-token-project" } });
+    await call("POST", agentTokensPath, { token: owner, status: 400, params: first, body: { label: "  " } });
+    const [aleph, spare, nagare] = await Promise.all([
+        create(first, "  First coding agent  "),
+        create(first, "Spare coding agent"),
+        create(second, "Second coding agent"),
+    ]);
+    assert.equal(aleph.credential.label, "First coding agent");
+    assert.equal(aleph.credential.revokedAt, null);
+    assert.ok(new Set([aleph.token, spare.token, nagare.token]).size === 3, "every credential has its own secret");
+    assert.deepEqual(await call("GET", "/api/v1/session", { token: aleph.token }), { actor: "agent", project: first.project });
+    assert.deepEqual(await call("GET", "/api/v1/session", { token: nagare.token }), { actor: "agent", project: second.project });
+    await call("GET", projectPath + "/board", { token: aleph.token, params: first });
+    await call("GET", projectPath + "/board", { token: aleph.token, status: 403, params: second });
+    await call("GET", agentTokensPath, { token: aleph.token, status: 403, params: first });
+    await call("POST", agentTokensPath, { token: aleph.token, status: 403, params: first, body: { label: "Denied" } });
+    await call("POST", revokeTokenPath, { token: aleph.token, status: 403, params: { ...first, id: spare.credential.id } });
+
+    const list = (params) => call("GET", agentTokensPath, { token: owner, params });
+    const listFirst = await list(first);
+    assert.ok(!JSON.stringify(listFirst).includes(aleph.token), "listing never returns the secret");
+    assert.deepEqual(listFirst.tokens.map(({ id }) => id).sort(), [aleph.credential.id, spare.credential.id].sort());
+    assert.deepEqual((await list(second)).tokens, [nagare.credential]);
+    await assert.rejects(() => connectMcp(origin, owner), /invalid_token/);
+
+    const [firstMcp, secondMcp] = await Promise.all([connectMcp(origin, aleph.token), connectMcp(origin, nagare.token)]);
+    const listProjects = (rpc, id) => rpc({ id, method: "tools/call", params: { name: "list_projects", arguments: {} } });
+    const scopes = await Promise.all([listProjects(firstMcp, 2), listProjects(secondMcp, 2)]);
+    assert.deepEqual(scopes.map((result) => result.structuredContent.projects.map(({ slug }) => slug)), [[first.project], [second.project]]);
+    const outside = await firstMcp({ id: 3, method: "tools/call", params: { name: "list_cards", arguments: second } });
+    assert.equal(outside.isError, true);
+
+    const events = await openEvents(t, aleph.token);
+    assert.deepEqual(await events(), { type: "ready", data: {} });
+    const id = aleph.credential.id;
+    await call("POST", revokeTokenPath, { token: owner, status: 404, params: { ...second, id } });
+    const revoke = () => call("POST", revokeTokenPath, { token: owner, params: { ...first, id } });
+    const revoked = await revoke();
+    assert.ok(revoked.revokedAt);
+    assert.deepEqual(revoked, { ...aleph.credential, revokedAt: revoked.revokedAt });
+    assert.deepEqual(await revoke(), revoked);
+    assert.deepEqual((await list(first)).tokens.find((entry) => entry.id === id), revoked);
+    await assert.rejects(events, /terminated|SSE disconnected/);
+    await call("GET", "/api/v1/session", { token: aleph.token, status: 401 });
+    await assert.rejects(() => firstMcp({ id: 4, method: "tools/list" }), /invalid_token/);
+    assert.equal((await listProjects(secondMcp, 3)).structuredContent.projects[0].slug, second.project);
+    await call("GET", projectPath + "/board", { token: spare.token, params: first });
 });

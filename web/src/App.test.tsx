@@ -493,4 +493,99 @@ describe("Nagare board handoff", () => {
       JSON.stringify({ source: newSource, expectedCandidates, requestId: "10000000-0000-4000-8000-000000000001" }),
     ]);
   });
+
+  it("creates, copies, revokes, and forgets project agent token secrets", async () => {
+    const active = { id: "token-1", project: "aleph", label: "Release agent", createdAt: "2026-12-28T08:00:00Z", revokedAt: null };
+    const revoked = { id: "token-2", project: "aleph", label: "Old agent", createdAt: "2026-12-27T08:00:00Z", revokedAt: "2026-12-28T07:00:00Z" };
+    const created = { id: "token-3", project: "aleph", label: "CI agent", createdAt: "2026-12-28T09:00:00Z", revokedAt: null };
+    let finishInitialTokenRead: ((response: Response) => void) | undefined;
+    let finishCreate: ((response: Response) => void) | undefined;
+    let tokenReads = 0;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [waitingCard] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      if (path === "/api/v1/projects/aleph/agent-tokens" && init?.method === "POST") {
+        return new Promise<Response>((resolve) => { finishCreate = resolve; });
+      }
+      if (path === "/api/v1/projects/aleph/agent-tokens") {
+        tokenReads += 1;
+        if (tokenReads === 1) return new Promise<Response>((resolve) => { finishInitialTokenRead = resolve; });
+        return json({ tokens: [active, revoked] });
+      }
+      if (path === "/api/v1/projects/aleph/agent-tokens/token-1/revoke") {
+        return json({ ...active, revokedAt: "2026-12-28T09:30:00Z" });
+      }
+      if (path === "/api/v1/projects/aleph/agent-tokens/token-3/revoke") {
+        return json({ ...created, revokedAt: "2026-12-28T09:30:00Z" });
+      }
+      return json({ detail: `Unexpected request: ${path}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const confirm = vi.fn().mockReturnValue(true);
+    vi.stubGlobal("confirm", confirm);
+    const user = userEvent.setup();
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await screen.findByRole("heading", { name: "Aleph" });
+    await user.click(screen.getByLabelText("Owner details"));
+    await user.click(screen.getByRole("button", { name: "Agent tokens" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Agent tokens for Aleph" });
+    expect((within(dialog).getByLabelText("MCP URL") as HTMLInputElement).value).toMatch(/\/mcp$/);
+    const create = within(dialog).getByRole("button", { name: "Create token" });
+    await user.type(within(dialog).getByLabelText("Label"), "CI agent");
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    await user.click(create);
+    expect(fetch.mock.calls.filter(([input, init]) => String(input).endsWith("/agent-tokens") && init?.method === "POST")).toHaveLength(0);
+    finishInitialTokenRead?.(json({ tokens: [active, revoked] }));
+    expect(await within(dialog).findByText("Release agent")).toBeInTheDocument();
+    expect(within(dialog).getByText("Old agent")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Revoked").length).toBeGreaterThan(0);
+
+    await user.click(create);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Close agent tokens" })).toHaveAttribute("aria-disabled", "true"));
+    expect(within(dialog).getByRole("button", { name: "Revoke Release agent" })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    expect(dialog).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close agent tokens" }));
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Wait for token creation to finish before closing.");
+    finishCreate?.(json({ credential: created, token: "one-time-agent-secret" }, 201));
+    const secret = await within(dialog).findByLabelText("Agent token");
+    expect(secret).toHaveValue("one-time-agent-secret");
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/agent-tokens", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ label: "CI agent" }),
+    }));
+    expect(within(dialog).getByRole("button", { name: "Hide token" })).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Label"), "Replacement agent");
+    expect(within(dialog).getByRole("button", { name: "Create token" })).toHaveAttribute("aria-disabled", "true");
+    await user.click(within(dialog).getByRole("button", { name: "Create token" }));
+    expect(fetch.mock.calls.filter(([input, init]) => String(input).endsWith("/agent-tokens") && init?.method === "POST")).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Copy agent token" }));
+    await waitFor(() => expect(secret).toHaveFocus());
+    expect(secret).toHaveProperty("selectionStart", 0);
+    expect(secret).toHaveProperty("selectionEnd", "one-time-agent-secret".length);
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Agent token selected. Copy it manually.");
+    expect(clipboard).toHaveBeenCalledWith("one-time-agent-secret");
+
+    await user.click(within(dialog).getByRole("button", { name: "Revoke CI agent" }));
+    expect(confirm).toHaveBeenCalledWith("Revoke agent token “CI agent”? Agents using it will lose access to Aleph.");
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Revoke CI agent" })).not.toBeInTheDocument());
+    expect(within(dialog).queryByLabelText("Agent token")).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Close agent tokens" }));
+    await waitFor(() => expect(screen.queryByLabelText("Agent token")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Owner details")).toHaveFocus();
+
+    await user.click(screen.getByLabelText("Owner details"));
+    await user.click(screen.getByRole("button", { name: "Agent tokens" }));
+    const reopened = await screen.findByRole("dialog", { name: "Agent tokens for Aleph" });
+    expect(within(reopened).queryByLabelText("Agent token")).not.toBeInTheDocument();
+  });
 });

@@ -1,10 +1,26 @@
 namespace nagare_api
 
-pub fn authenticate(req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> Option<Principal> {
+pub fn authenticate(req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> Option<Principal> needs { sql.Db } fails { sql.Error } {
     let .Some(token) = req.bearer() else { return .None }
     if token_matches(token, owner_token) { return .Some(Principal { actor: .Owner, project: .None }) }
     if token_matches(token, agent_token) { return .Some(Principal { actor: .Agent, project: .Some(agent_project.clone()) }) }
-    .None
+    let .Some(digest) = minted_token_digest(token) else { return .None }
+    let .Some(row) = agent_principal_for_digest(digest)? else { return .None }
+    return .Some(Principal { actor: .Agent, project: .Some(row.project.clone()) })
+}
+
+pub fn minted_token_digest(token: str) -> Option<str> {
+    let bytes: [u8] = token
+    let prefix: [u8] = "nagare_agent_"
+    if bytes.len() != prefix.len() + 64 { return .None }
+    for i in 0..prefix.len() {
+        if bytes[i] != prefix[i] { return .None }
+    }
+    for i in prefix.len()..bytes.len() {
+        let b = bytes[i]
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return .None }
+    }
+    .Some(std.enc.hex_32(std.crypto.sha256(bytes)))
 }
 
 priv fn token_matches(given: str, expected: str) -> bool {
