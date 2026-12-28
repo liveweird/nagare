@@ -34,6 +34,8 @@ The browser opens one authenticated Server-Sent Events stream through the gatewa
 
 The browser reloads accessible boards on reconnect and when the page becomes visible. While the tab is visible, it also reconciles every 30 seconds to recover changes whose notifications were missed. Board snapshots reconcile by card ID and version. A fresh snapshot can change a sibling card's rank without incrementing its version. The board keeps its selection, collapsed lanes, and scroll container during updates.
 
-## Before broad rollout
+## Local rollout checks
 
-Prove the handoff in two real agent clients. Pilot the board with one existing backlog. Check the dense board in a laptop window and at browser zoom with realistic titles, multiple lanes, and the details panel open.
+Nagare used its own development backlog for the 0.1.0 pilot. Fresh Codex and Claude Code sessions both read a shared card comment through MCP. Chromium checks covered a 56-card board with four lanes and the details panel open, up to 250% zoom. They also covered keyboard card moves and focus during Markdown import. Restoring the pre-upgrade backup into an isolated PostgreSQL instance recovered the existing cards, a saved attention answer, and the pilot comment.
+
+When checking a rollout, use an existing backlog and try the handoff in two agent clients. Check the dense board at laptop width and browser zoom with realistic titles, multiple lanes, and the details panel open.
