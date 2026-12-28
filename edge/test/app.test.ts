@@ -191,9 +191,12 @@ test("requires a Blood-verified agent session before MCP dispatch", async () => 
   assert.deepEqual(body.result?.tools?.map(tool => tool.name), [
     "list_projects",
     "list_cards",
+    "list_archived_cards",
+    "export_project",
     "get_project_overview",
     "search_cards",
     "get_card",
+    "get_card_by_external_id",
     "list_activity",
     "list_lanes",
     "list_comments",
@@ -204,6 +207,9 @@ test("requires a Blood-verified agent session before MCP dispatch", async () => 
     "update_card_checklist",
     "preview_markdown_import",
     "import_markdown",
+    "import_structured_cards",
+    "archive_card",
+    "restore_card",
     "reorder_card",
     "merge_cards",
     "split_card",
@@ -451,6 +457,50 @@ test("forwards discovery filters and keeps list_cards output compatible", async 
   assert.deepEqual(queries, [
     { q: "API & MCP", status: "ready", lane: "API & MCP", tag: "gateway", before: "70", limit: "17" },
     { after: "80", before: "100", limit: "9" },
+  ]);
+});
+
+test("forwards archive, external lookup, export, and structured import through MCP", async () => {
+  const requests: { path: string; body: unknown }[] = [];
+  const api = express();
+  api.use(express.json());
+  allowAgentSessions(api);
+  const extendedCard = { ...cardPayload("7"), externalId: "issue/7", checklist: [{ id: "1", text: "Parent", checked: false, depth: 0 }], prerequisites: [{ id: "8", title: "First", status: "ready", archived: false, blocking: false }] };
+  api.get("/api/v1/projects/:project/archive", (_request, response) => response.json({ cards: [extendedCard] }));
+  api.get("/api/v1/projects/:project/export", (_request, response) => response.json({ formatVersion: 1, project: { slug: "nagare" }, lanes: [], cards: [extendedCard], activity: [], extra: "kept" }));
+  api.get("/api/v1/projects/:project/cards/by-external-id", (request, response) => {
+    assert.equal(request.query.externalId, "issue/7");
+    response.json(extendedCard);
+  });
+  api.post("/api/v1/projects/:project/imports/structured", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.status(201).json({ requestId: request.body.requestId, cardIds: ["11"] });
+  });
+  api.post("/api/v1/projects/:project/cards/:id/:operation", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.json(extendedCard);
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api));
+
+  assert.deepEqual(await callTool(origin, "list_archived_cards", { project: "nagare" }, 100), { cards: [extendedCard] });
+  assert.deepEqual(await callTool(origin, "get_card_by_external_id", { project: "nagare", externalId: "issue/7" }, 101), extendedCard);
+  assert.deepEqual(await callTool(origin, "export_project", { project: "nagare" }, 102), { formatVersion: 1, project: { slug: "nagare" }, lanes: [], cards: [extendedCard], activity: [], extra: "kept" });
+  assert.deepEqual(await callTool(origin, "import_structured_cards", {
+    project: "nagare", requestId: "structured-1", cards: [{ ref: "a", title: "Task", externalId: "issue/7", prerequisites: [{ ref: "b", blocking: false }], checklist: [{ text: "Parent", children: [{ text: "Child", checked: true }] }] }],
+  }, 103), { requestId: "structured-1", cardIds: ["11"] });
+  assert.deepEqual(await callTool(origin, "import_structured_cards", {
+    project: "nagare", requestId: "structured-2", source: JSON.stringify({ formatVersion: 1, cards: [{ ref: "7", title: "Exported", externalId: null, parentRef: null, rank: 1, checklist: [{ id: "1", text: "Flat", checked: false }] }] }),
+  }, 107), { requestId: "structured-2", cardIds: ["11"] });
+  await callTool(origin, "archive_card", { project: "nagare", cardId: "7", expectedVersion: 3 }, 104);
+  await callTool(origin, "restore_card", { project: "nagare", cardId: "7", expectedVersion: 4 }, 105);
+  await callTool(origin, "update_card_relationships", { project: "nagare", cardId: "7", expectedVersion: 3, action: "add_prerequisite", relatedCardId: "8", blocking: false }, 106);
+  assert.deepEqual(requests, [
+    { path: "/api/v1/projects/nagare/imports/structured", body: { requestId: "structured-1", cards: [{ ref: "a", title: "Task", externalId: "issue/7", prerequisites: [{ ref: "b", blocking: false }], checklist: [{ text: "Parent", depth: 0 }, { text: "Child", checked: true, depth: 1 }] }] } },
+    { path: "/api/v1/projects/nagare/imports/structured", body: { requestId: "structured-2", cards: [{ ref: "7", title: "Exported", externalId: null, parentRef: null, checklist: [{ text: "Flat", checked: false, depth: 0 }] }] } },
+    { path: "/api/v1/projects/nagare/cards/7/archive", body: { expectedVersion: 3 } },
+    { path: "/api/v1/projects/nagare/cards/7/restore", body: { expectedVersion: 4 } },
+    { path: "/api/v1/projects/nagare/cards/7/relationships", body: { expectedVersion: 3, action: "add_prerequisite", relatedCardId: "8", blocking: false } },
   ]);
 });
 
@@ -770,6 +820,17 @@ test("closing the gateway aborts an event stream waiting for authorization", asy
   await started;
   await edge.close();
   await assert.rejects(pending);
+});
+
+test("publishes only newly created structured imports", async () => {
+  const published: BoardInvalidation[] = [];
+  const responses = [201, 200, 409].map(status => new Response(JSON.stringify({ requestId: "batch-1", cardIds: ["1"] }), { status, headers: { "content-type": "application/json" } }));
+  const backend = new BackendClient("http://api.example", "Bearer agent", async () => responses.shift()!, event => published.push(event));
+  const input = { requestId: "batch-1", cards: [{ ref: "a", title: "Task" }] };
+  await backend.importStructuredCards("nagare", input);
+  await backend.importStructuredCards("nagare", input);
+  await assert.rejects(backend.importStructuredCards("nagare", input));
+  assert.deepEqual(published, [{ type: "board", project: "nagare" }]);
 });
 
 test("publishes only committed, recognized mutations", async () => {

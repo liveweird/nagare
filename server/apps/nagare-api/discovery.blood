@@ -3,6 +3,9 @@
 namespace nagare_api
 
 @derive(http.Query)
+priv struct ExternalIdQuery { externalId: str }
+
+@derive(http.Query)
 priv struct CardSearchQuery {
     q: Option<str>,
     status: Option<str>,
@@ -185,10 +188,23 @@ pub fn read_card_handler(principal: Principal, req: http.Request) -> http.Respon
     if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(id) = positive_decimal_id(req.param(1) ?? "") else { return bad_request("The card id is invalid") }
     if !project_exists(project)? { return not_found("No such project") }
-    let include_archived = principal.actor == .Owner
-    let .Some(row) = project_card_row(project, id, include_archived)? else { return not_found("No such card") }
+    let .Some(row) = project_card_row(project, id)? else { return not_found("No such card") }
     let .Some(card) = card_response(row) else { return http.Response.status_problem(500) }
     http.Response.json(200, card)
+}
+
+pub fn read_external_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let query_text: str = std.bytes.to_str(req.query()) ?? return bad_request("externalId is invalid")
+    let query: ExternalIdQuery = try { http.parse_query<ExternalIdQuery>(query_text)? } catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } |
+            http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } =>
+            return bad_request("externalId is invalid"),
+    }
+    if !valid_external_id(query.externalId) { return bad_request("externalId is invalid") }
+    let .Some(row) = project_card_by_external_id(project, query.externalId)? else { return not_found("No such card") }
+    card_json(200, row)
 }
 
 pub fn board_activity_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -247,7 +263,7 @@ priv fn optional_id(value: Option<i64>) -> Option<str> {
 }
 
 priv fn overview_row(project: str, owner: bool) -> Option<OverviewRow> needs { sql.Db } fails { sql.Error } {
-    sql"WITH p AS (SELECT id FROM projects WHERE slug = $project), active AS (SELECT c.* FROM cards AS c JOIN p ON p.id = c.project_id WHERE c.archived_at IS NULL), status_counts AS (SELECT status, COUNT(*)::bigint AS count FROM active GROUP BY status), lane_counts AS (SELECT lane, COUNT(*)::bigint AS count FROM active GROUP BY lane) SELECT (SELECT COUNT(*)::bigint FROM active) AS total_cards, COALESCE((SELECT json_agg(json_build_object('status', status, 'count', count) ORDER BY CASE status WHEN 'new' THEN 1 WHEN 'accepted' THEN 2 WHEN 'ready' THEN 3 WHEN 'in_progress' THEN 4 WHEN 'on_hold' THEN 5 WHEN 'releasing' THEN 6 ELSE 7 END)::text FROM status_counts), '[]') AS by_status_json, COALESCE((SELECT json_agg(json_build_object('name', lane, 'count', count) ORDER BY lane)::text FROM lane_counts), '[]') AS lanes_json, (SELECT COUNT(*)::bigint FROM active AS c WHERE EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL)) AS attention_count, (SELECT COUNT(*)::bigint FROM active AS c WHERE EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) OR EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id AND pre.status <> 'done')) AS blocked_count, (SELECT COUNT(*)::bigint FROM active WHERE updated_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours') AS recent_count, (SELECT MAX(e.id)::text FROM card_events AS e LEFT JOIN cards AS c ON c.id = e.card_id WHERE (e.project_id = (SELECT id FROM p) OR c.project_id = (SELECT id FROM p)) AND ($owner OR e.project_id IS NOT NULL OR c.archived_at IS NULL OR e.kind IN ('archived', 'merged_into'))) AS activity_cursor FROM p".query_opt<OverviewRow>()?
+    sql"WITH p AS (SELECT id FROM projects WHERE slug = $project), active AS (SELECT c.* FROM cards AS c JOIN p ON p.id = c.project_id WHERE c.archived_at IS NULL), status_counts AS (SELECT status, COUNT(*)::bigint AS count FROM active GROUP BY status), lane_counts AS (SELECT lane, COUNT(*)::bigint AS count FROM active GROUP BY lane) SELECT (SELECT COUNT(*)::bigint FROM active) AS total_cards, COALESCE((SELECT json_agg(json_build_object('status', status, 'count', count) ORDER BY CASE status WHEN 'new' THEN 1 WHEN 'accepted' THEN 2 WHEN 'ready' THEN 3 WHEN 'in_progress' THEN 4 WHEN 'on_hold' THEN 5 WHEN 'releasing' THEN 6 ELSE 7 END)::text FROM status_counts), '[]') AS by_status_json, COALESCE((SELECT json_agg(json_build_object('name', lane, 'count', count) ORDER BY lane)::text FROM lane_counts), '[]') AS lanes_json, (SELECT COUNT(*)::bigint FROM active AS c WHERE EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL)) AS attention_count, (SELECT COUNT(*)::bigint FROM active AS c WHERE EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) OR EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id AND link.blocking AND pre.status <> 'done')) AS blocked_count, (SELECT COUNT(*)::bigint FROM active WHERE updated_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours') AS recent_count, (SELECT MAX(e.id)::text FROM card_events AS e LEFT JOIN cards AS c ON c.id = e.card_id WHERE (e.project_id = (SELECT id FROM p) OR c.project_id = (SELECT id FROM p)) AND ($owner OR e.project_id IS NOT NULL OR c.archived_at IS NULL OR e.kind IN ('archived', 'merged_into'))) AS activity_cursor FROM p".query_opt<OverviewRow>()?
 }
 
 priv fn search_card_rows(project: str, filters: CardSearchFilters) -> Vec<CardSummaryRow> needs { sql.Db } fails { sql.Error } {
@@ -257,7 +273,7 @@ priv fn search_card_rows(project: str, filters: CardSearchFilters) -> Vec<CardSu
     let tag = filters.tag
     let before = filters.before
     let fetch = filters.fetch
-    sql"SELECT c.id, c.title, c.lane, c.status, c.rank, c.version, EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL) AS needs_attention, (EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) OR EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id AND pre.status <> 'done')) AS blocked, (SELECT COUNT(*)::bigint FROM card_comments AS cc WHERE cc.card_id = c.id) AS comment_count, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at FROM cards AS c JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.archived_at IS NULL AND ($before = 0 OR c.id < $before) AND ($status = '' OR c.status = $status) AND ($lane = '' OR c.lane = $lane) AND ($tag = '' OR c.tags @> jsonb_build_array($tag::text)) AND ($q = '' OR position(lower($q) in lower(c.title)) > 0 OR position(lower($q) in lower(c.description)) > 0 OR position(lower($q) in lower(c.lane)) > 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(c.tags) AS search_tag(value) WHERE position(lower($q) in lower(search_tag.value)) > 0)) ORDER BY c.id DESC LIMIT $fetch".query_as<CardSummaryRow>()?
+    sql"SELECT c.id, c.title, c.lane, c.status, c.rank, c.version, EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL) AS needs_attention, (EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) OR EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id AND link.blocking AND pre.status <> 'done')) AS blocked, (SELECT COUNT(*)::bigint FROM card_comments AS cc WHERE cc.card_id = c.id) AS comment_count, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at FROM cards AS c JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.archived_at IS NULL AND ($before = 0 OR c.id < $before) AND ($status = '' OR c.status = $status) AND ($lane = '' OR c.lane = $lane) AND ($tag = '' OR c.tags @> jsonb_build_array($tag::text)) AND ($q = '' OR c.external_id = $q OR position(lower($q) in lower(c.title)) > 0 OR position(lower($q) in lower(c.description)) > 0 OR position(lower($q) in lower(c.lane)) > 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(c.tags) AS search_tag(value) WHERE position(lower($q) in lower(search_tag.value)) > 0)) ORDER BY c.id DESC LIMIT $fetch".query_as<CardSummaryRow>()?
 }
 
 priv fn activity_rows(project: str, owner: bool, after: i64, before: i64, fetch: i64) -> Option<Vec<ActivityRow>> needs { sql.Db } fails { sql.Error } {

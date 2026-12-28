@@ -1,0 +1,342 @@
+/// Structured project import and complete, point-in-time project export.
+namespace nagare_api
+
+@derive(std.Json)
+priv struct StructuredImportRequest {
+    @std.Json(rename: "requestId") request_id: str,
+    cards: Vec<StructuredCardInput>,
+}
+
+@derive(std.Json)
+priv struct StructuredCardInput {
+    @std.Json(rename: "ref") reference: str,
+    title: str,
+    lane: Option<str>,
+    description: Option<str>,
+    tags: Option<Vec<str>>,
+    status: Option<str>,
+    completed: Option<bool>,
+    @std.Json(rename: "externalId") external_id: Option<str>,
+    archived: Option<bool>,
+    @std.Json(rename: "parentRef") parent_ref: Option<str>,
+    prerequisites: Option<Vec<StructuredPrerequisiteInput>>,
+    checklist: Option<Vec<StructuredChecklistInput>>,
+    children: Option<Vec<str>>,
+}
+
+@derive(std.Json)
+priv struct StructuredPrerequisiteInput {
+    @std.Json(rename: "ref") reference: str,
+    blocking: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct StructuredChecklistInput {
+    text: str,
+    checked: Option<bool>,
+    depth: Option<i64>,
+    children: Option<Vec<str>>,
+}
+
+@derive(std.Json)
+priv struct StructuredImportResponse {
+    @std.Json(rename: "requestId") request_id: str,
+    @std.Json(rename: "cardIds") card_ids: Vec<str>,
+}
+
+@derive(sql.Row)
+priv struct StructuredReceiptRow { payload_matches: bool, card_ids_json: str }
+
+@derive(Copy)
+priv struct StructuredEdge { from: u64, to: u64 }
+
+priv enum StructuredImportResult {
+    Created(Vec<str>), Repeated(Vec<str>), ProjectMissing, RequestConflict,
+    ExternalIdTaken, ReceiptCorrupt,
+}
+
+pub fn structured_import_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(body) = json_body<StructuredImportRequest>(req) else { return bad_request("The body must contain requestId and cards") }
+    if !valid_request_id(body.request_id) { return bad_request("requestId is invalid") }
+    if body.cards.len() == 0 || body.cards.len() > 500 { return bad_request("cards must contain 1 to 500 cards") }
+    let .Some(validated) = validate_structured_cards(body.cards) else { return bad_request("cards contain invalid fields, duplicate IDs, missing references, or a relationship cycle") }
+    let request_id = body.request_id.clone()
+    let payload_json = std.json.encode(validated)
+    match insert_structured_cards(project, request_id, payload_json, validated, principal.actor)? {
+        .Created(card_ids) => http.Response.json(201, StructuredImportResponse { request_id, card_ids }),
+        .Repeated(card_ids) => http.Response.json(200, StructuredImportResponse { request_id, card_ids }),
+        .ProjectMissing => not_found("No such project"),
+        .RequestConflict => conflict("import-request-conflict", "requestId was already used for a different import"),
+        .ExternalIdTaken => conflict("external-id-taken", "A card in this project already uses an external ID"),
+        .ReceiptCorrupt => http.Response.status_problem(500),
+    }
+}
+
+priv fn validate_structured_cards(cards: Vec<StructuredCardInput>) -> Option<Vec<StructuredCardInput>> {
+    let result: Vec<StructuredCardInput> = []
+    let edge_count: u64 = 0
+    for card_view in cards {
+        let card = card_view.clone()
+        if card.children is .Some { return .None }
+        if !valid_external_id(card.reference) { return .None }
+        let .Some(title) = clean_single_line(card.title, 200) else { return .None }
+        let .Some(lane) = clean_single_line(card.lane ?? "General", 80) else { return .None }
+        let .Some(description) = clean_optional_message(card.description ?? "", 4000) else { return .None }
+        let .Some(tags) = clean_tags(card.tags ?? []) else { return .None }
+        if card.external_id is .Some(value) && !valid_external_id(value) { return .None }
+        let status = card.status ?? if card.completed ?? false { "done" } else { "new" }
+        if !valid_status(status) { return .None }
+        if card.completed is .Some(completed) && completed != (status == "done") { return .None }
+        if card.parent_ref is .Some(parent) && !valid_external_id(parent) { return .None }
+        let prerequisites = card.prerequisites ?? []
+        edge_count = edge_count + prerequisites.len()
+        if edge_count > 5000 { return .None }
+        let normalized_prerequisites: Vec<StructuredPrerequisiteInput> = []
+        for p in prerequisites {
+            if !valid_external_id(p.reference) { return .None }
+            normalized_prerequisites.push(StructuredPrerequisiteInput { reference: p.reference.clone(), blocking: .Some(p.blocking ?? true) })
+        }
+        let checklist = card.checklist ?? []
+        if checklist.len() > 100 { return .None }
+        let prior_depth: i64 = 0
+        let normalized_checklist: Vec<StructuredChecklistInput> = []
+        for i in 0..checklist.len() {
+            let item = checklist[i]
+            if item.children is .Some { return .None }
+            let .Some(text) = clean_single_line(item.text, 200) else { return .None }
+            let depth = item.depth ?? 0
+            if depth < 0 || depth > 8 || (i == 0 && depth != 0) || (i > 0 && depth > prior_depth + 1) { return .None }
+            prior_depth = depth
+            normalized_checklist.push(StructuredChecklistInput { text, checked: .Some(item.checked ?? false), depth: .Some(depth), children: .None })
+        }
+        for previous in result {
+            if previous.reference == card.reference { return .None }
+            if card.external_id is .Some(value) && previous.external_id is .Some(existing) && value == existing { return .None }
+        }
+        result.push(StructuredCardInput {
+            reference: card.reference, title, lane: .Some(lane), description: .Some(description), tags: .Some(tags),
+            status: .Some(status.clone()), completed: .Some(status == "done"), external_id: card.external_id,
+            archived: .Some(card.archived ?? false), parent_ref: card.parent_ref, prerequisites: .Some(normalized_prerequisites), checklist: .Some(normalized_checklist), children: .None,
+        })
+    }
+    let parents: Vec<StructuredEdge> = []
+    let dependencies: Vec<StructuredEdge> = []
+    for i in 0..result.len() {
+        let card = result[i]
+        if card.parent_ref is .Some(parent) {
+            let .Some(parent_index) = structured_ref_index(result, parent) else { return .None }
+            if parent_index == i { return .None }
+            parents.push(StructuredEdge { from: i, to: parent_index })
+        }
+        let seen: Vec<str> = []
+        for p in card.prerequisites ?? [] {
+            let .Some(pre_index) = structured_ref_index(result, p.reference) else { return .None }
+            if pre_index == i { return .None }
+            for previous in seen { if previous == p.reference { return .None } }
+            seen.push(p.reference.clone())
+            dependencies.push(StructuredEdge { from: i, to: pre_index })
+        }
+    }
+    if structured_has_cycle(result.len(), parents) || structured_has_cycle(result.len(), dependencies) { return .None }
+    .Some(result)
+}
+
+priv fn structured_ref_index(cards: Vec<StructuredCardInput>, reference: str) -> Option<u64> {
+    for i in 0..cards.len() { if cards[i].reference == reference { return .Some(i) } }
+    .None
+}
+
+priv fn structured_has_cycle(count: u64, edges: Vec<StructuredEdge>) -> bool {
+    let indegree: Vec<u64> = []
+    for _ in 0..count { indegree.push(0) }
+    for edge in edges { indegree[edge.to] = indegree[edge.to] + 1 }
+    let pending: Vec<u64> = []
+    for i in 0..count { if indegree[i] == 0 { pending.push(i) } }
+    let removed: u64 = 0
+    while pending.len() > 0 {
+        let at = pending.pop() ?? return true
+        removed = removed + 1
+        for edge in edges {
+            if edge.from == at {
+                indegree[edge.to] = indegree[edge.to] - 1
+                if indegree[edge.to] == 0 { pending.push(edge.to) }
+            }
+        }
+    }
+    removed != count
+}
+
+priv fn insert_structured_cards(project: str, request_id: str, payload_json: str, cards: Vec<StructuredCardInput>, actor: Actor) -> StructuredImportResult needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> StructuredImportResult {
+        let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
+        let .Some(pid) = project_id else { return .ProjectMissing }
+        let receipt: Option<StructuredReceiptRow> = tx.query_opt<StructuredReceiptRow>(sql"SELECT payload = CAST($payload_json AS jsonb) AS payload_matches, card_ids::text AS card_ids_json FROM structured_imports WHERE project_id = $pid AND request_id = $request_id")?
+        if receipt is .Some(row) {
+            if !row.payload_matches { return .RequestConflict }
+            let ids: Vec<str> = try { std.json.decode<Vec<str>>(row.card_ids_json)? } catch { std.json.Bad { .. } => return .ReceiptCorrupt }
+            return .Repeated(ids)
+        }
+        for card in cards {
+            if card.external_id is .Some(external_id) {
+                let taken: bool = tx.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM cards WHERE project_id = $pid AND external_id = $external_id)")?
+                if taken { return .ExternalIdTaken }
+            }
+        }
+        let by = actor_name(actor)
+        let ids: Vec<i64> = []
+        let card_ids: Vec<str> = []
+        for card in cards {
+            let status = card.status ?? "new"
+            let title = card.title
+            let lane = card.lane ?? "General"
+            let description = card.description ?? ""
+            let tags_json = std.json.encode(card.tags ?? [])
+            let external_id = card.external_id
+            let archived = card.archived ?? false
+            let rank: i64 = tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND archived_at IS NULL")?
+            let id: i64 = tx.scalar<i64>(sql"INSERT INTO cards (project_id, title, lane, description, tags, external_id, status, rank, version, archived_at) VALUES ($pid, $title, $lane, $description, CAST($tags_json AS jsonb), $external_id::text, $status, $rank, 1, CASE WHEN $archived THEN clock_timestamp() ELSE NULL END) RETURNING id")?
+            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'created', $by, $status)")?
+            if archived { let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'archived', $by, 'imported archived')")? }
+            ids.push(id)
+            card_ids.push("${id}")
+        }
+        for i in 0..cards.len() {
+            let id = ids[i]
+            let card = cards[i]
+            if card.parent_ref is .Some(parent) {
+                let index = structured_ref_index(cards, parent) ?? return .ReceiptCorrupt
+                let parent_id = ids[index]
+                let _ = tx.exec(sql"INSERT INTO card_parent (child_id, parent_id) VALUES ($id, $parent_id)")?
+            }
+            for p in card.prerequisites ?? [] {
+                let index = structured_ref_index(cards, p.reference) ?? return .ReceiptCorrupt
+                let prerequisite_id = ids[index]
+                let blocking = p.blocking ?? true
+                let _ = tx.exec(sql"INSERT INTO card_prerequisites (card_id, prerequisite_id, blocking) VALUES ($id, $prerequisite_id, $blocking)")?
+            }
+            for item in card.checklist ?? [] {
+                let text = item.text
+                let checked = item.checked ?? false
+                let depth = item.depth ?? 0
+                let _ = tx.exec(sql"INSERT INTO card_checklist (card_id, text, checked, depth) VALUES ($id, $text, $checked, $depth::smallint)")?
+            }
+        }
+        let card_ids_json = std.json.encode(card_ids)
+        let _ = tx.exec(sql"INSERT INTO structured_imports (project_id, request_id, payload, card_ids) VALUES ($pid, $request_id, CAST($payload_json AS jsonb), CAST($card_ids_json AS jsonb))")?
+        .Created(card_ids)
+    })?
+}
+
+@derive(std.Json)
+priv struct ProjectExport {
+    @std.Json(rename: "formatVersion") format_version: i64,
+    project: ExportProject,
+    lanes: Vec<str>,
+    cards: Vec<ExportCard>,
+    activity: Vec<ExportEvent>,
+}
+
+@derive(std.Json)
+priv struct ExportProject { slug: str, name: str, @std.Json(rename: "createdAt") created_at: str }
+
+@derive(std.Json)
+priv struct ExportCard {
+    @std.Json(rename: "ref") reference: str,
+    id: str,
+    title: str,
+    lane: str,
+    description: str,
+    tags: Vec<str>,
+    status: str,
+    completed: bool,
+    @std.Json(rename: "externalId") external_id: Option<str>,
+    archived: bool,
+    @std.Json(rename: "parentRef") parent_ref: Option<str>,
+    prerequisites: Vec<ExportPrerequisite>,
+    checklist: Vec<ExportChecklist>,
+    rank: i64,
+    version: i64,
+    @std.Json(rename: "createdAt") created_at: str,
+    @std.Json(rename: "statusSince") status_since: str,
+    @std.Json(rename: "updatedAt") updated_at: str,
+    @std.Json(rename: "archivedAt") archived_at: Option<str>,
+    comments: Vec<ExportComment>,
+    attention: Vec<ExportAttention>,
+}
+
+@derive(std.Json)
+priv struct ExportPrerequisite { @std.Json(rename: "ref") reference: str, blocking: bool }
+@derive(std.Json)
+priv struct ExportChecklist { id: str, text: str, checked: bool, depth: i64 }
+@derive(std.Json)
+priv struct ExportComment {
+    id: str, body: str, author: str,
+    @std.Json(rename: "createdAt") created_at: str,
+}
+@derive(std.Json)
+priv struct ExportAttention {
+    id: str, question: str, blocking: bool,
+    @std.Json(rename: "requestedBy") requested_by: str,
+    @std.Json(rename: "requestedAt") requested_at: str,
+    @std.Json(rename: "resolvedBy") resolved_by: Option<str>,
+    answer: Option<str>,
+    @std.Json(rename: "resolvedAt") resolved_at: Option<str>,
+}
+@derive(std.Json)
+priv struct ExportEvent {
+    id: str,
+    @std.Json(rename: "cardRef") card_ref: Option<str>,
+    kind: str, actor: str, detail: str,
+    @std.Json(rename: "createdAt") created_at: str,
+}
+@derive(sql.Row)
+priv struct ProjectExportRow { export_json: str }
+
+/// One PostgreSQL statement gives the entire export one MVCC snapshot.
+pub fn export_project_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let row: Option<ProjectExportRow> = sql"SELECT json_build_object(
+        'formatVersion', 1,
+        'project', json_build_object('slug', p.slug, 'name', p.name,
+            'createdAt', to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')),
+        'lanes', COALESCE((SELECT json_agg(lane ORDER BY saved_position, lower(lane), lane) FROM (
+            SELECT saved.value AS lane, saved.ordinality AS saved_position
+            FROM jsonb_array_elements_text(p.lane_order) WITH ORDINALITY AS saved(value, ordinality)
+            WHERE EXISTS (SELECT 1 FROM cards c WHERE c.project_id = p.id AND c.lane = saved.value)
+            UNION ALL
+            SELECT extra.lane, 9223372036854775807::bigint AS saved_position
+            FROM (SELECT DISTINCT c.lane FROM cards c WHERE c.project_id = p.id) AS extra
+            WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p.lane_order) AS saved(value) WHERE saved.value = extra.lane)
+        ) AS ordered_lanes), '[]'::json),
+        'cards', COALESCE((SELECT json_agg(json_build_object(
+            'ref', c.id::text, 'id', c.id::text, 'title', c.title, 'lane', c.lane,
+            'description', c.description, 'tags', c.tags, 'status', c.status,
+            'completed', c.status = 'done', 'externalId', c.external_id,
+            'archived', c.archived_at IS NOT NULL,
+            'parentRef', (SELECT cp.parent_id::text FROM card_parent cp WHERE cp.child_id = c.id),
+            'prerequisites', COALESCE((SELECT json_agg(json_build_object('ref', cp.prerequisite_id::text, 'blocking', cp.blocking) ORDER BY cp.prerequisite_id) FROM card_prerequisites cp WHERE cp.card_id = c.id), '[]'::json),
+            'checklist', COALESCE((SELECT json_agg(json_build_object('id', ci.id::text, 'text', ci.text, 'checked', ci.checked, 'depth', ci.depth) ORDER BY ci.id) FROM card_checklist ci WHERE ci.card_id = c.id), '[]'::json),
+            'rank', c.rank, 'version', c.version,
+            'createdAt', to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'statusSince', to_char(c.status_since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'updatedAt', to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'archivedAt', to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'comments', COALESCE((SELECT json_agg(json_build_object('id', cc.id::text, 'body', cc.body, 'author', cc.author, 'createdAt', to_char(cc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ORDER BY cc.id) FROM card_comments cc WHERE cc.card_id = c.id), '[]'::json),
+            'attention', COALESCE((SELECT json_agg(json_build_object('id', a.id::text, 'question', a.question, 'blocking', a.blocking, 'requestedBy', a.requested_by, 'requestedAt', to_char(a.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'resolvedBy', a.resolved_by, 'answer', a.answer, 'resolvedAt', to_char(a.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ORDER BY a.id) FROM attention_requests a WHERE a.card_id = c.id), '[]'::json)
+        ) ORDER BY CASE c.status WHEN 'new' THEN 1 WHEN 'accepted' THEN 2 WHEN 'ready' THEN 3 WHEN 'in_progress' THEN 4 WHEN 'on_hold' THEN 5 WHEN 'releasing' THEN 6 ELSE 7 END, c.rank, c.id) FROM cards c WHERE c.project_id = p.id), '[]'::json),
+        'activity', COALESCE((SELECT json_agg(json_build_object(
+            'id', e.id::text, 'cardRef', e.card_id::text, 'kind', e.kind,
+            'actor', e.actor, 'detail', e.detail,
+            'createdAt', to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ORDER BY e.id)
+            FROM card_events e LEFT JOIN cards c ON c.id = e.card_id
+            WHERE e.project_id = p.id OR c.project_id = p.id), '[]'::json)
+        )::text AS export_json FROM projects p WHERE p.slug = $project".query_opt<ProjectExportRow>()?
+    let .Some(found) = row else { return not_found("No such project") }
+    let export: ProjectExport = try { std.json.decode<ProjectExport>(found.export_json)? } catch {
+        std.json.Bad { .. } => return http.Response.status_problem(500),
+    }
+    http.Response.json(200, export)
+}

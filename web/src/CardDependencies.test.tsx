@@ -42,4 +42,18 @@ describe("CardDependencies", () => {
     await user.click(screen.getByRole("button", { name: "Add item" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/task/checklist", expect.objectContaining({ body: JSON.stringify({ expectedVersion: 3, action: "add", text: "Review" }) })));
   });
+
+  it("shows advisory prerequisites without blocking and updates their mode", async () => {
+    const advisory: Card = { ...card, prerequisites: [{ id: "parent", title: "Parent", status: "ready", archived: false, blocking: false }], checklist: [{ id: "note", text: "Follow up", checked: false, depth: 2 }] };
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ...advisory, version: 4 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<CardDependencies api={new NagareApi("owner")} project="aleph" card={advisory} board={{ cards: [advisory, parent] }} archived={false} onUpdated={vi.fn()} onBoardChanged={vi.fn()} />);
+
+    expect(screen.queryByText(/Waiting on/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Advisory")).toHaveLength(2);
+    expect(screen.getByText("Follow up").closest("li")).toHaveStyle({ paddingInlineStart: "24px" });
+    await user.click(screen.getByRole("button", { name: "Make Parent blocking" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/task/relationships", expect.objectContaining({ body: JSON.stringify({ expectedVersion: 3, action: "add_prerequisite", relatedCardId: "parent", blocking: true }) })));
+  });
 });

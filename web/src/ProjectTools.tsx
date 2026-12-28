@@ -113,7 +113,7 @@ function SearchPanel({ api, project, onOpenCard }: { api: NagareApi; project: st
     <section className="tools-panel" aria-labelledby="project-search-heading">
       <h3 id="project-search-heading">Search cards</h3>
       <form className="project-search-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void search(); }}>
-        <label>Keywords<input type="search" value={q} onChange={(event) => setQ(event.currentTarget.value)} autoFocus /></label>
+        <label>Keywords<input type="search" value={q} onChange={(event) => setQ(event.currentTarget.value)} placeholder="Title, text, or external ID" autoFocus /></label>
         <label>Status<select value={status} onChange={(event) => setStatus(event.currentTarget.value as Status | "")}><option value="">Any status</option>{STATUSES.map((item) => <option key={item} value={item}>{STATUS_LABEL[item]}</option>)}</select></label>
         <label>Lane<input value={lane} onChange={(event) => setLane(event.currentTarget.value)} /></label>
         <label>Tag<input value={tag} onChange={(event) => setTag(event.currentTarget.value)} /></label>

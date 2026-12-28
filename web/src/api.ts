@@ -1,4 +1,4 @@
-import type { ActivityPage, AgentToken, Board, Card, CardComment, CardsPage, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status } from "./types";
+import type { ActivityPage, AgentToken, Board, Card, CardComment, CardsPage, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
 
 interface ProblemDetails {
   detail?: string;
@@ -109,7 +109,17 @@ export class NagareApi {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`);
   }
 
-  createCard(project: string, input: { title: string; lane?: string }): Promise<Card> {
+  exportProject(project: string): Promise<unknown> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/export`);
+  }
+
+  importStructured(project: string, input: { requestId: string; cards: StructuredImportCard[] }): Promise<{ requestId: string; cardIds: string[] }> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/imports/structured`, {
+      method: "POST", body: JSON.stringify(input),
+    });
+  }
+
+  createCard(project: string, input: { title: string; lane?: string; externalId?: string }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards`, { method: "POST", body: JSON.stringify(input) });
   }
 
@@ -134,7 +144,7 @@ export class NagareApi {
     });
   }
 
-  changeRelationship(project: string, cardId: string, input: { expectedVersion: number; action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId?: string }): Promise<Card> {
+  changeRelationship(project: string, cardId: string, input: { expectedVersion: number; action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId?: string; blocking?: boolean }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/relationships`, {
       method: "POST",
       body: JSON.stringify(input),

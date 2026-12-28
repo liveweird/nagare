@@ -8,6 +8,7 @@ import { AttentionIcon, ChevronIcon, HistoryIcon, MenuIcon, PlusIcon, QuestionIc
 import { Logo } from "./logo";
 import { ProjectAgentTokens } from "./ProjectAgentTokens";
 import { ProjectTools } from "./ProjectTools";
+import { StructuredImporter } from "./StructuredImporter";
 import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type ImportCandidate, type ImportPreview, type ImportSkip, type Project, type Status } from "./types";
 
 type View = { type: "needs" } | { type: "board"; project: string } | { type: "archive"; project: string } | { type: "changelog" };
@@ -568,10 +569,12 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
   onCardAdded: (card: Card) => void; onCardUpdated: (card: Card) => void; onCardArchived: (card: Card) => void; onError: (error: unknown) => void;
 }) {
   const [showCreate, setShowCreate] = useState(false);
-  const [showImport, setShowImport] = useState(false);
+  const [showImport, setShowImport] = useState<"markdown" | "json" | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const layout = useRef<HTMLElement>(null);
   const importTrigger = useRef<HTMLButtonElement>(null);
-  const restoreImportFocus = useRef(false);
+  const jsonImportTrigger = useRef<HTMLButtonElement>(null);
+  const restoreImportFocus = useRef<"markdown" | "json" | null>(null);
   const cardTriggers = useRef(new Map<string, HTMLButtonElement>());
   const pendingCardFocus = useRef<string | null>(null);
   const lastSelectedCard = useRef<string | null>(null);
@@ -579,11 +582,28 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
   const selectedCardId = useRef<string | null>(selectedCard?.id ?? null);
   selectedCardId.current = selectedCard?.id ?? null;
   const lanes = useMemo(() => orderedBoardLanes(board), [board]);
-  useEffect(() => { setShowCreate(false); setShowImport(false); }, [project.slug]);
+  useEffect(() => { setShowCreate(false); setShowImport(null); }, [project.slug]);
+  const downloadExport = async () => {
+    if (exportBusy) return;
+    setExportBusy(true);
+    try {
+      const payload = await api.exportProject(project.slug);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${project.slug}-export.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (reason) { onError(reason); }
+    finally { setExportBusy(false); }
+  };
   useEffect(() => {
     if (showImport || !restoreImportFocus.current) return;
-    restoreImportFocus.current = false;
-    if (document.activeElement === document.body) importTrigger.current?.focus();
+    const trigger = restoreImportFocus.current === "json" ? jsonImportTrigger : importTrigger;
+    restoreImportFocus.current = null;
+    if (document.activeElement === document.body) trigger.current?.focus();
   }, [showImport]);
   useEffect(() => {
     if (selectedCard) {
@@ -610,10 +630,11 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
       <div className="board-main">
         <header className="board-toolbar">
           <div><div className="board-title-row"><h1>{project.name}</h1><button onClick={(event) => onOpenTools(event.currentTarget)}>Project tools</button></div><p>{board.cards.length} cards · {lanes.length || 1} lanes</p></div>
-          <div className="toolbar-actions"><button ref={importTrigger} onClick={() => { setShowCreate(false); setShowImport(true); }}>Import Markdown</button><button onClick={onOpenArchive}>Archive</button><button className="primary-button compact" onClick={() => { setShowImport(false); setShowCreate(true); }}><PlusIcon /> Add card</button></div>
+          <div className="toolbar-actions"><button ref={importTrigger} onClick={() => { setShowCreate(false); setShowImport("markdown"); }}>Import Markdown</button><button ref={jsonImportTrigger} onClick={() => { setShowCreate(false); setShowImport("json"); }}>Import JSON</button><button onClick={() => void downloadExport()} disabled={exportBusy}>{exportBusy ? "Exporting…" : "Export JSON"}</button><button onClick={onOpenArchive}>Archive</button><button className="primary-button compact" onClick={() => { setShowImport(null); setShowCreate(true); }}><PlusIcon /> Add card</button></div>
         </header>
         {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => setShowCreate(false)} onError={onError} />}
-        {showImport && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) importTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(false); }} />}
+        {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) importTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = "markdown"; setShowImport(null); }} />}
+        {showImport === "json" && <StructuredImporter key={`json-import:${project.slug}`} api={api} project={project.slug} onImported={onImportCommitted} onCancel={() => { restoreImportFocus.current = "json"; setShowImport(null); }} />}
         <BoardGrid key={project.slug} projectName={project.name} cards={board.cards} lanes={lanes}
           renderCard={(card) => <BoardCard card={card} selected={card.id === selectedCard?.id} onSelect={onSelect} buttonRef={(element) => {
             if (element) cardTriggers.current.set(card.id, element);
@@ -671,7 +692,7 @@ function ArchiveView({ api, project, archive, activeBoard, loading, selectedCard
           <button onClick={onBack}>Back to board</button>
         </header>
         {loading && archive.cards.length === 0 ? <div className="loading-state" role="status">Loading archived cards…</div> : archive.cards.length === 0 ? (
-          <div className="empty-state"><HistoryIcon /><h2>No archived cards</h2><p>Completed cards can be archived from their details.</p></div>
+          <div className="empty-state"><HistoryIcon /><h2>No archived cards</h2><p>Cards can be archived from their details.</p></div>
         ) : (
           <div className="archive-list" role="list" aria-label={`${project.name} archived cards`} tabIndex={0}>
             {archive.cards.map((card) => (
@@ -837,7 +858,8 @@ function BoardCard({ card, selected, onSelect, buttonRef }: { card: Card; select
   const updatedAt = card.updatedAt ? Date.parse(card.updatedAt) : Number.NaN;
   const recentlyUpdated = Number.isFinite(updatedAt) && Date.now() - updatedAt < 60 * 60 * 1_000;
   const { parent, children = [], prerequisites = [], dependents = [], checklist = [] } = card;
-  const blockedPrerequisites = prerequisites.filter((item) => item.status !== "done").length;
+  const blockingPrerequisites = prerequisites.filter((item) => item.blocking !== false);
+  const blockedPrerequisites = blockingPrerequisites.filter((item) => item.status !== "done").length;
   const completed = checklist.filter((item) => item.checked).length;
   return (
     <article className={selected ? "board-card selected" : "board-card"}>
@@ -845,13 +867,14 @@ function BoardCard({ card, selected, onSelect, buttonRef }: { card: Card; select
       {(parent || children.length || prerequisites.length || dependents.length || checklist.length) ? <div className="card-signals">
         {parent && <span title={`Subtask of ${parent.title}${parent.archived ? " (archived)" : ""}`}>↳ {parent.title}</span>}
         {children.length > 0 && <span>{children.length} subtask{children.length === 1 ? "" : "s"}</span>}
-        {prerequisites.length > 0 && (
+        {blockingPrerequisites.length > 0 && (
           <span className={blockedPrerequisites ? "signal-blocked" : ""}>
             {blockedPrerequisites
               ? `Waiting on ${blockedPrerequisites} prerequisite${blockedPrerequisites === 1 ? "" : "s"}`
-              : `${prerequisites.length} prerequisite${prerequisites.length === 1 ? "" : "s"} done`}
+              : `${blockingPrerequisites.length} prerequisite${blockingPrerequisites.length === 1 ? "" : "s"} done`}
           </span>
         )}
+        {prerequisites.length > blockingPrerequisites.length && <span>{prerequisites.length - blockingPrerequisites.length} advisory</span>}
         {dependents.length > 0 && <span>Required by {dependents.length}</span>}
         {checklist.length > 0 && <span>Checklist {completed}/{checklist.length}</span>}
       </div> : null}
@@ -872,14 +895,16 @@ function BoardCard({ card, selected, onSelect, buttonRef }: { card: Card; select
 function CardCreator({ api, project, lanes, onCreated, onCancel, onError }: { api: NagareApi; project: string; lanes: string[]; onCreated: (card: Card) => void; onCancel: () => void; onError: (error: unknown) => void }) {
   const [title, setTitle] = useState("");
   const [lane, setLane] = useState(lanes[0] ?? "General");
+  const [externalId, setExternalId] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    try { onCreated(await api.createCard(project, { title: title.trim(), lane: lane.trim() || "General" })); } catch (error) { onError(error); }
+    try { onCreated(await api.createCard(project, { title: title.trim(), lane: lane.trim() || "General", ...(externalId ? { externalId } : {}) })); } catch (error) { onError(error); }
   };
   return (
     <form className="quick-create" onSubmit={(event) => void submit(event)}>
       <label>Card title<input value={title} onChange={(event) => setTitle(event.currentTarget.value)} autoFocus required /></label>
       <label>Lane<input list="known-lanes" value={lane} onChange={(event) => setLane(event.currentTarget.value)} required /><datalist id="known-lanes">{lanes.map((item) => <option value={item} key={item} />)}</datalist></label>
+      <label>External ID (optional)<input value={externalId} onChange={(event) => setExternalId(event.currentTarget.value)} maxLength={200} /></label>
       <button className="primary-button" type="submit">Create card</button><button type="button" onClick={onCancel}>Cancel</button>
     </form>
   );
@@ -1205,7 +1230,7 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
           <h3>Archived card</h3>
           <button className="primary-button" aria-disabled={busy} onClick={() => { if (onRestored) void run(() => api.restoreCard(project, card), onError, onRestored); }}>Restore card</button>
         </section>
-      ) : card.status === "done" && !card.attention ? (
+      ) : !card.attention ? (
         <section className="details-section archive-actions">
           <h3>Archive</h3>
           {archiveBlockedByDraft && <p className="empty-copy">Finish editing or clear your draft before archiving.</p>}
@@ -1214,7 +1239,7 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
           }}>Archive card</button>
         </section>
       ) : null}
-      <footer className="card-metadata"><span>Card {card.id}</span><span>Version {card.version}</span>{archived && <span>Archived</span>}</footer>
+      <footer className="card-metadata"><span>Card {card.id}</span>{card.externalId && <span>External ID: {card.externalId} <button type="button" aria-label="Copy external ID" onClick={() => { if (card.externalId) void navigator.clipboard.writeText(card.externalId).catch(onError); }}>Copy</button></span>}<span>Version {card.version}</span>{archived && <span>Archived</span>}</footer>
     </aside>
   );
 }

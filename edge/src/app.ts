@@ -20,6 +20,7 @@ export function createApp(config: EdgeConfig) {
     host: "0.0.0.0",
     allowedHosts: ["localhost", "127.0.0.1", "::1"],
     allowedOrigins: localhostAllowedOrigins(),
+    jsonLimit: "5mb",
   });
   const eventHub = new BoardEventHub(async (authorization, signal) => {
     const result = await new BackendClient(config.apiOrigin, authorization, fetchImpl).listProjects(signal);

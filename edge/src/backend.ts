@@ -11,8 +11,10 @@ import type {
   MarkdownReceipt,
   ProjectActivity,
   ProjectOverview,
+  ProjectExport,
   ProjectsResponse,
   RelationshipChange,
+  StructuredCardInput,
 } from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
 
@@ -66,6 +68,14 @@ export class BackendClient {
     return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/board`);
   }
 
+  listArchivedCards(project: string): Promise<BoardResponse> {
+    return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/archive`);
+  }
+
+  exportProject(project: string): Promise<ProjectExport> {
+    return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/export`);
+  }
+
   getProjectOverview(project: string): Promise<ProjectOverview> {
     return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/overview`);
   }
@@ -113,6 +123,11 @@ export class BackendClient {
     return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}`);
   }
 
+  getCardByExternalId(project: string, externalId: string): Promise<Card> {
+    const path = `/api/v1/projects/${encodeURIComponent(project)}/cards/by-external-id`;
+    return this.#json("GET", `${path}?${new URLSearchParams({ externalId })}`);
+  }
+
   listComments(project: string, cardId: string, before?: string): Promise<CommentsResponse> {
     const path = `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/comments`;
     return this.#json("GET", before === undefined ? path : `${path}?${new URLSearchParams({ before })}`);
@@ -130,7 +145,7 @@ export class BackendClient {
     );
   }
 
-  createCard(project: string, input: { title: string; lane?: string; description?: string; tags?: string[] }): Promise<Card> {
+  createCard(project: string, input: { title: string; lane?: string; description?: string; tags?: string[]; externalId?: string }): Promise<Card> {
     return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/cards`, input);
   }
 
@@ -171,6 +186,18 @@ export class BackendClient {
     input: { source: string; expectedCandidates: MarkdownCandidate[]; requestId: string },
   ): Promise<MarkdownReceipt> {
     return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/imports/markdown`, input);
+  }
+
+  importStructuredCards(project: string, input: { requestId: string; cards: StructuredCardInput[] }): Promise<MarkdownReceipt> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/imports/structured`, input);
+  }
+
+  archiveCard(project: string, cardId: string, input: { expectedVersion: number }): Promise<Card> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/archive`, input);
+  }
+
+  restoreCard(project: string, cardId: string, input: { expectedVersion: number }): Promise<Card> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/restore`, input);
   }
 
   reorderCard(
@@ -301,6 +328,10 @@ export class BackendClient {
         && segments[4] === "imports"
         && segments[5] === "markdown"
         && status === 201;
+      const newStructuredImport = segments.length === 6
+        && segments[4] === "imports"
+        && segments[5] === "structured"
+        && status === 201;
       const newComment = segments.length === 7
         && segments[4] === "cards"
         && segments[6] === "comments"
@@ -324,7 +355,7 @@ export class BackendClient {
       const laneWrite = segments.length === 6
         && segments[4] === "lanes"
         && (segments[5] === "reorder" || segments[5] === "merge" || segments[5] === "split");
-      if (project && (cardWrite || laneWrite || newComment || newMarkdownImport)) this.#publish({ type: "board", project });
+      if (project && (cardWrite || laneWrite || newComment || newMarkdownImport || newStructuredImport)) this.#publish({ type: "board", project });
     } catch {
       // Notifications are advisory and must not turn a committed write into an apparent failure.
     }
