@@ -173,7 +173,7 @@ describe("Nagare board handoff", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       "/api/v1/projects/aleph/cards/card-1/details",
       expect.objectContaining({
-        body: JSON.stringify({ description: "My unsaved release plan", tags: ["release"], expectedVersion: 2 }),
+        body: JSON.stringify({ title: "Choose release window", lane: "Milestone 1", description: "My unsaved release plan", tags: ["release"], expectedVersion: 2 }),
       }),
     ));
     expect(description).toHaveValue("My unsaved release plan");
@@ -587,5 +587,49 @@ describe("Nagare board handoff", () => {
     await user.click(screen.getByRole("button", { name: "Agent tokens" }));
     const reopened = await screen.findByRole("dialog", { name: "Agent tokens for Aleph" });
     expect(within(reopened).queryByLabelText("Agent token")).not.toBeInTheDocument();
+  });
+
+  it("keeps search pagination on the submitted filters after inputs change", async () => {
+    const result = {
+      id: readyCard.id, title: readyCard.title, lane: readyCard.lane, status: readyCard.status,
+      rank: readyCard.rank, version: readyCard.version, needsAttention: false, blocked: false,
+      commentCount: 0, updatedAt: "2026-12-28T08:00:00Z",
+    };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [readyCard] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      if (path === "/api/v1/projects/aleph/overview") return json({ totalCards: 1, byStatus: [], lanes: [], attentionCount: 0, blockedCount: 0, recentCount: 0, activityCursor: null });
+      if (path.startsWith("/api/v1/projects/aleph/cards?")) {
+        const url = new URL(path, "http://nagare.local");
+        return json({ cards: [url.searchParams.has("before") ? { ...result, id: "second-page-card" } : result], nextBefore: url.searchParams.has("before") ? null : "page-2" });
+      }
+      return json({ detail: `Unexpected request: ${path}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Project tools" }));
+    const dialog = await screen.findByRole("dialog", { name: "Aleph tools" });
+    await user.click(within(dialog).getAllByRole("button", { name: /^Search$/ }).at(-1)!);
+    const keywords = within(dialog).getByLabelText("Keywords");
+    await user.type(keywords, "first query");
+    await user.click(within(dialog).getAllByRole("button", { name: /^Search$/ }).at(-1)!);
+    expect(await within(dialog).findByRole("button", { name: "More results" })).toBeInTheDocument();
+    await user.clear(keywords);
+    await user.type(keywords, "edited query");
+    await user.click(within(dialog).getByRole("button", { name: "More results" }));
+
+    await waitFor(() => {
+      const searchPaths = fetch.mock.calls.map(([input]) => String(input)).filter((path) => path.startsWith("/api/v1/projects/aleph/cards?"));
+      expect(searchPaths).toHaveLength(2);
+      const pageUrl = new URL(searchPaths[1], "http://nagare.local");
+      expect(pageUrl.searchParams.get("q")).toBe("first query");
+      expect(pageUrl.searchParams.get("before")).toBe("page-2");
+    });
   });
 });

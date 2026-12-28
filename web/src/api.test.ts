@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, NagareApi } from "./api";
-import { compactAge, mergeExistingCard, mergeLocalCard, reconcileBoard } from "./App";
+import { compactAge, mergeExistingCard, mergeLocalCard, orderedBoardLanes, reconcileBoard } from "./App";
+import { activityKindLabel } from "./ProjectTools";
 import type { Card } from "./types";
 
 const card: Card = {
@@ -27,8 +28,8 @@ describe("NagareApi", () => {
   });
 
   it("surfaces problem detail errors", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "This card changed" }), { status: 409 })));
-    await expect(new NagareApi("owner-secret").moveCard("aleph", card, "done")).rejects.toEqual(new ApiError("This card changed", 409));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ type: "urn:nagare:problem:stale-card", detail: "This card changed" }), { status: 409 })));
+    await expect(new NagareApi("owner-secret").moveCard("aleph", card, "done")).rejects.toEqual(new ApiError("This card changed", 409, "urn:nagare:problem:stale-card"));
   });
 
   it("replaces card details against the editor's original version", async () => {
@@ -47,6 +48,41 @@ describe("NagareApi", () => {
     expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/c1/details", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({ description: "Updated", tags: ["release", "urgent"], expectedVersion: 3 }),
+    }));
+  });
+
+  it("sends merge and split versions with optional card content", async () => {
+    const source = { ...card, id: "c2", version: 8 };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ card: { ...card, version: 4 }, source: { ...source, archivedAt: "2026-12-28T08:00:00Z" } }))
+      .mockResolvedValueOnce(jsonResponse({ card: { ...card, version: 5 }, children: [{ ...source, id: "c3" }] }));
+    vi.stubGlobal("fetch", fetch);
+    const api = new NagareApi("owner-secret");
+
+    await api.mergeCard("a/b", card.id, { expectedVersion: 3, sourceCardId: source.id, sourceExpectedVersion: 8 });
+    await api.splitCard("a/b", card.id, { expectedVersion: 4, remainingDescription: "Keep this", cards: [{ title: "Child", lane: "Next" }] });
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/cards/c1/merge", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ expectedVersion: 3, sourceCardId: "c2", sourceExpectedVersion: 8 }),
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/cards/c1/split", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ expectedVersion: 4, remainingDescription: "Keep this", cards: [{ title: "Child", lane: "Next" }] }),
+    }));
+  });
+
+  it("encodes project browsing filters and optimistic lane revisions", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ cards: [], nextBefore: null }))
+      .mockResolvedValueOnce(jsonResponse({ lanes: ["One", "Two"], revision: "r2" }));
+    vi.stubGlobal("fetch", fetch);
+    const api = new NagareApi("owner-secret");
+
+    await api.searchCards("a/b", { q: "ship now", status: "ready", lane: "Release / QA", limit: 30 });
+    await api.reorderLane("a/b", { lane: "Two", beforeLane: "One", expectedRevision: "r1" });
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/cards?q=ship+now&status=ready&lane=Release+%2F+QA&limit=30", expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/lanes/reorder", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ lane: "Two", beforeLane: "One", expectedRevision: "r1" }),
     }));
   });
 
@@ -216,6 +252,16 @@ describe("board reconciliation", () => {
     const empty = { cards: [] };
     expect(mergeExistingCard(empty, { ...card, version: 4 })).toBe(empty);
   });
+
+  it("keeps the server lane order on board snapshots", () => {
+    expect(reconcileBoard({ cards: [card], lanes: ["Old"] }, { cards: [card], lanes: ["Release", "General"] }, false).lanes)
+      .toEqual(["Release", "General"]);
+  });
+
+  it("appends actual lanes missing from the saved order without showing stale lanes", () => {
+    expect(orderedBoardLanes({ cards: [{ ...card, lane: "Beta" }, { ...card, id: "c2", lane: "Alpha" }], lanes: ["Stale", "Beta"] }))
+      .toEqual(["Beta", "Alpha"]);
+  });
 });
 
 describe("compactAge", () => {
@@ -224,5 +270,12 @@ describe("compactAge", () => {
     expect(compactAge("2026-12-27T11:24:00Z", now)).toBe("36m");
     expect(compactAge("2026-12-25T10:00:00Z", now)).toBe("2d");
     expect(compactAge(undefined, now)).toBeNull();
+  });
+});
+
+describe("activityKindLabel", () => {
+  it("turns API event kinds into readable labels", () => {
+    expect(activityKindLabel("card_merged")).toBe("Card merged");
+    expect(activityKindLabel("laneReordered")).toBe("Lane reordered");
   });
 });

@@ -190,10 +190,21 @@ test("requires a Blood-verified agent session before MCP dispatch", async () => 
   assert.deepEqual(body.result?.tools?.map(tool => tool.name), [
     "list_projects",
     "list_cards",
+    "get_project_overview",
+    "search_cards",
+    "get_card",
+    "list_activity",
+    "list_lanes",
     "list_comments",
     "add_comment",
     "create_card",
     "update_card_details",
+    "reorder_card",
+    "merge_cards",
+    "split_card",
+    "reorder_lanes",
+    "merge_lanes",
+    "split_lane",
     "start_card",
     "request_attention",
   ]);
@@ -327,6 +338,191 @@ test("validates and forwards each request's exact agent credential", async () =>
   }
   assert.deepEqual(sessionAuthorizations, [`Bearer ${agentToken}`, `Bearer ${secondAgentToken}`]);
   assert.deepEqual(toolAuthorizations, [`Bearer ${agentToken}`, `Bearer ${secondAgentToken}`]);
+});
+
+test("forwards discovery filters and keeps list_cards output compatible", async () => {
+  const queries: Record<string, unknown>[] = [];
+  const api = express();
+  allowAgentSessions(api);
+  api.get("/api/v1/projects/:project/board", (_request, response) => {
+    response.json({ cards: [cardPayload("7")], lanes: ["General", "API"] });
+  });
+  api.get("/api/v1/projects/:project/overview", (_request, response) => {
+    response.json({
+      totalCards: 1,
+      byStatus: [{ status: "ready", count: 1 }],
+      lanes: [{ name: "General", count: 1 }],
+      attentionCount: 0,
+      blockedCount: 0,
+      recentCount: 1,
+      activityCursor: "91",
+    });
+  });
+  api.get("/api/v1/projects/:project/activity", (request, response) => {
+    queries.push({ ...request.query });
+    response.json({
+      events: [{
+        id: "91",
+        cardId: null,
+        title: null,
+        kind: "lanes_reordered",
+        actor: "agent",
+        detail: "Moved API before General",
+        createdAt: "2026-12-28T12:00:00.000Z",
+        archived: false,
+      }],
+      nextBefore: "80",
+      latestEventId: "91",
+    });
+  });
+  api.get("/api/v1/projects/:project/lanes", (_request, response) => {
+    response.json({ lanes: ["General", "API"], revision: "12" });
+  });
+  api.get("/api/v1/projects/:project/cards", (request, response) => {
+    queries.push({ ...request.query });
+    response.json({
+      cards: [{
+        id: "7",
+        title: "Search me",
+        lane: "API & MCP",
+        status: "ready",
+        rank: 1,
+        version: 3,
+        needsAttention: false,
+        blocked: false,
+        commentCount: 2,
+        updatedAt: "2026-12-28T12:00:00.000Z",
+      }],
+      nextBefore: null,
+    });
+  });
+  api.get("/api/v1/projects/:project/cards/:id", (request, response) => response.json(cardPayload(request.params.id)));
+
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api));
+
+  assert.deepEqual(await callTool(origin, "list_cards", { project: "nagare" }, 30), { cards: [cardPayload("7")] });
+  assert.deepEqual(await callTool(origin, "get_project_overview", { project: "nagare" }, 31), {
+    totalCards: 1,
+    byStatus: [{ status: "ready", count: 1 }],
+    lanes: [{ name: "General", count: 1 }],
+    attentionCount: 0,
+    blockedCount: 0,
+    recentCount: 1,
+    activityCursor: "91",
+  });
+  await callTool(origin, "search_cards", {
+    project: "nagare",
+    q: "API & MCP",
+    status: "ready",
+    lane: "API & MCP",
+    tag: " gateway ",
+    before: "70",
+    limit: 17,
+  }, 32);
+  assert.deepEqual(await callTool(origin, "get_card", { project: "nagare", cardId: "card/7" }, 33), cardPayload("card/7"));
+  const activity = await callTool(origin, "list_activity", {
+    project: "nagare",
+    after: "80",
+    before: "100",
+    limit: 9,
+  }, 34) as { events?: { cardId?: unknown; title?: unknown }[] };
+  assert.deepEqual(activity.events?.[0], {
+    id: "91",
+    cardId: null,
+    title: null,
+    kind: "lanes_reordered",
+    actor: "agent",
+    detail: "Moved API before General",
+    createdAt: "2026-12-28T12:00:00.000Z",
+    archived: false,
+  });
+  assert.deepEqual(await callTool(origin, "list_lanes", { project: "nagare" }, 35), {
+    lanes: ["General", "API"],
+    revision: "12",
+  });
+  assert.deepEqual(queries, [
+    { q: "API & MCP", status: "ready", lane: "API & MCP", tag: "gateway", before: "70", limit: "17" },
+    { after: "80", before: "100", limit: "9" },
+  ]);
+});
+
+test("forwards card and lane workflow payloads through MCP", async () => {
+  const requests: { path: string; body: unknown }[] = [];
+  const api = express();
+  api.use(express.json());
+  allowAgentSessions(api);
+  api.post("/api/v1/projects/:project/cards/:id/details", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.json({ ...cardPayload(request.params.id), title: request.body.title, lane: request.body.lane, version: 4 });
+  });
+  api.post("/api/v1/projects/:project/cards/:id/reorder", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.json({ ...cardPayload(request.params.id), version: 4 });
+  });
+  api.post("/api/v1/projects/:project/cards/:id/merge", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.json({ card: { ...cardPayload(request.params.id), version: 4 }, source: { ...cardPayload(request.body.sourceCardId), archivedAt: "2026-12-28T12:00:00.000Z" } });
+  });
+  api.post("/api/v1/projects/:project/cards/:id/split", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.status(201).json({ card: { ...cardPayload(request.params.id), version: 4 }, children: [cardPayload("20")] });
+  });
+  api.post("/api/v1/projects/:project/lanes/:operation", (request, response) => {
+    requests.push({ path: request.path, body: request.body });
+    response.json({ lanes: ["General", "API"], revision: "13" });
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api));
+
+  await callTool(origin, "update_card_details", {
+    project: "nagare", cardId: "7", expectedVersion: 3, title: "Renamed", lane: "API",
+  }, 40);
+  await callTool(origin, "reorder_card", {
+    project: "nagare", cardId: "7", expectedVersion: 3, beforeCardId: "8",
+  }, 41);
+  await callTool(origin, "merge_cards", {
+    project: "nagare", cardId: "7", expectedVersion: 3, sourceCardId: "9", sourceExpectedVersion: 2, tags: [" keep "],
+  }, 42);
+  await callTool(origin, "split_card", {
+    project: "nagare", cardId: "7", expectedVersion: 3, remainingDescription: "Parent", cards: [{ title: "Child", tags: [" child "] }],
+  }, 43);
+  await callTool(origin, "reorder_lanes", {
+    project: "nagare", lane: "API", beforeLane: "General", expectedRevision: "12",
+  }, 44);
+  await callTool(origin, "merge_lanes", {
+    project: "nagare", source: "API", target: "General", expectedRevision: "12",
+  }, 45);
+  const cardIds = Array.from({ length: 40 }, (_, index) => String(index + 1));
+  await callTool(origin, "split_lane", {
+    project: "nagare", source: "General", lane: "API", cardIds, expectedRevision: "12",
+  }, 46);
+  const missingDetailField = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${agentToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      method: "tools/call",
+      jsonrpc: "2.0",
+      id: 47,
+      params: { name: "update_card_details", arguments: { project: "nagare", cardId: "7", expectedVersion: 3 } },
+    }),
+  });
+  const missingDetailBody = await readMcpJson(missingDetailField) as { result?: { isError?: boolean } };
+  assert.equal(missingDetailBody.result?.isError, true);
+
+  assert.deepEqual(requests, [
+    { path: "/api/v1/projects/nagare/cards/7/details", body: { expectedVersion: 3, title: "Renamed", lane: "API" } },
+    { path: "/api/v1/projects/nagare/cards/7/reorder", body: { expectedVersion: 3, beforeCardId: "8" } },
+    { path: "/api/v1/projects/nagare/cards/7/merge", body: { expectedVersion: 3, sourceCardId: "9", sourceExpectedVersion: 2, tags: ["keep"] } },
+    { path: "/api/v1/projects/nagare/cards/7/split", body: { expectedVersion: 3, remainingDescription: "Parent", cards: [{ title: "Child", tags: ["child"] }] } },
+    { path: "/api/v1/projects/nagare/lanes/reorder", body: { lane: "API", expectedRevision: "12", beforeLane: "General" } },
+    { path: "/api/v1/projects/nagare/lanes/merge", body: { source: "API", target: "General", expectedRevision: "12" } },
+    { path: "/api/v1/projects/nagare/lanes/split", body: { source: "General", lane: "API", cardIds, expectedRevision: "12" } },
+  ]);
 });
 
 test("streams authorized invalidations for HTTP and MCP writes", async () => {
@@ -607,6 +803,30 @@ test("publishes only committed, recognized mutations", async () => {
   assert.deepEqual(await faultyObserver.createCard("nagare", { title: "Still succeeds" }), { id: "2" });
 });
 
+test("publishes committed card restructure and lane mutations from HTTP and MCP clients", async () => {
+  const published: BoardInvalidation[] = [];
+  const responses = Array.from({ length: 7 }, () => new Response(
+    JSON.stringify({ lanes: ["General"], revision: "2" }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  ));
+  const backend = new BackendClient(
+    "http://api.example",
+    "Bearer agent",
+    async () => responses.shift() ?? new Response(null, { status: 500 }),
+    event => published.push(event),
+  );
+
+  await backend.reorderCard("nagare", "1", { expectedVersion: 1 });
+  await backend.mergeCards("nagare", "1", { expectedVersion: 1, sourceCardId: "2", sourceExpectedVersion: 1 });
+  await backend.splitCard("nagare", "1", { expectedVersion: 1, cards: [{ title: "Child" }] });
+  await backend.reorderLanes("nagare", { lane: "General", expectedRevision: "1" });
+  await backend.mergeLanes("nagare", { source: "API", target: "General", expectedRevision: "1" });
+  await backend.splitLane("nagare", { source: "General", lane: "API", cardIds: ["1"], expectedRevision: "1" });
+  await backend.relay("/api/v1/projects/nagare/lanes/reorder", { method: "POST" });
+
+  assert.deepEqual(published, Array.from({ length: 7 }, () => ({ type: "board", project: "nagare" })));
+});
+
 test("publishes project reauthorization only after a successful agent token revoke", async () => {
   const published: BoardInvalidation[] = [];
   const responses = [
@@ -750,4 +970,22 @@ async function requestStatus(origin: string, headers: Record<string, string>): P
     request.on("error", reject);
     request.end();
   });
+}
+
+function cardPayload(id: string) {
+  return {
+    id,
+    title: "Search me",
+    lane: "General",
+    description: "Details",
+    tags: ["gateway"],
+    commentCount: 2,
+    archivedAt: null,
+    status: "ready",
+    rank: 1,
+    version: 3,
+    statusSince: "2026-12-27T12:00:00.000Z",
+    updatedAt: "2026-12-28T12:00:00.000Z",
+    attention: null,
+  };
 }

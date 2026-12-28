@@ -10,6 +10,9 @@ priv struct ProjectRequest { slug: str, name: str }
 priv struct AgentTokenRequest { label: str }
 
 @derive(std.Json)
+priv struct ActiveBoardResponse { cards: Vec<CardResponse>, lanes: Vec<str> }
+
+@derive(std.Json)
 priv struct CardCreateRequest {
     title: str,
     lane: Option<str>,
@@ -19,8 +22,10 @@ priv struct CardCreateRequest {
 
 @derive(std.Json)
 priv struct DetailsRequest {
-    description: str,
-    tags: Vec<str>,
+    title: Option<str>,
+    lane: Option<str>,
+    description: Option<str>,
+    tags: Option<Vec<str>>,
     @std.Json(rename: "expectedVersion") expected_version: i64,
 }
 
@@ -58,6 +63,42 @@ priv struct MoveRequest {
     @std.Json(rename: "expectedVersion") expected_version: i64,
     @std.Json(rename: "beforeCardId") before_card_id: Option<str>,
 }
+
+@derive(std.Json)
+priv struct ReorderRequest {
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+    @std.Json(rename: "beforeCardId") before_card_id: Option<str>,
+}
+
+@derive(std.Json)
+priv struct MergeRequest {
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+    @std.Json(rename: "sourceCardId") source_card_id: str,
+    @std.Json(rename: "sourceExpectedVersion") source_expected_version: i64,
+    description: Option<str>,
+    tags: Option<Vec<str>>,
+}
+
+@derive(std.Json)
+priv struct SplitChildRequest {
+    title: str,
+    lane: Option<str>,
+    description: Option<str>,
+    tags: Option<Vec<str>>,
+}
+
+@derive(std.Json)
+priv struct SplitRequest {
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+    @std.Json(rename: "remainingDescription") remaining_description: Option<str>,
+    cards: Vec<SplitChildRequest>,
+}
+
+@derive(std.Json)
+priv struct MergeResponse { card: CardResponse, source: CardResponse }
+
+@derive(std.Json)
+priv struct SplitResponse { card: CardResponse, children: Vec<CardResponse> }
 
 @derive(std.Json)
 priv struct AttentionRequest {
@@ -141,7 +182,8 @@ pub fn get_board(principal: Principal, req: http.Request) -> http.Response needs
         let .Some(card) = card_response(row) else { return http.Response.status_problem(500) }
         cards.push(card)
     }
-    http.Response.json(200, BoardResponse { cards })
+    let .Some(layout) = lane_layout_for(project)? else { return not_found("No such project") }
+    http.Response.json(200, ActiveBoardResponse { cards, lanes: layout.lanes })
 }
 
 pub fn get_archive(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -212,11 +254,40 @@ pub fn update_details_handler(principal: Principal, req: http.Request) -> http.R
     let project = req.param(0) ?? ""
     if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
-    let .Some(body) = json_body<DetailsRequest>(req) else { return bad_request("The body must contain description, tags and expectedVersion") }
+    let .Some(body) = json_body<DetailsRequest>(req) else { return bad_request("The body must contain expectedVersion and at least one card field") }
     if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
-    let .Some(description) = clean_optional_message(body.description, 4000) else { return bad_request("The description must contain at most 4000 characters") }
-    let .Some(tags) = clean_tags(body.tags) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
-    match update_details(project, id, CardDetails { description, tags }, body.expected_version, principal.actor, now_ms())? {
+    if body.title is .None && body.lane is .None && body.description is .None && body.tags is .None {
+        return bad_request("At least one of title, lane, description or tags is required")
+    }
+    let title: Option<str> = match body.title {
+        .Some(value) => {
+            let .Some(cleaned) = clean_single_line(value, 200) else { return bad_request("The title must contain 1 to 200 characters on one line") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    let lane: Option<str> = match body.lane {
+        .Some(value) => {
+            let .Some(cleaned) = clean_single_line(value, 80) else { return bad_request("The lane must contain 1 to 80 characters on one line") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    let description: Option<str> = match body.description {
+        .Some(value) => {
+            let .Some(cleaned) = clean_optional_message(value, 4000) else { return bad_request("The description must contain at most 4000 characters") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    let tags: Option<Vec<str>> = match body.tags {
+        .Some(values) => {
+            let .Some(cleaned) = clean_tags(values) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    match update_details(project, id, CardPatch { title, lane, description, tags }, body.expected_version, principal.actor, now_ms())? {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -314,18 +385,114 @@ pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Respon
     let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
     let .Some(body) = json_body<MoveRequest>(req) else { return bad_request("The body must contain status and expectedVersion") }
     if !valid_status(body.status) || body.expected_version < 1 { return bad_request("The status or expectedVersion is invalid") }
-    let before: Option<i64> = match body.before_card_id {
-        .Some(text) => {
-            let parsed: u64 = try { std.text.parse_u64(text)? } catch {
-                std.Malformed { .. } => return bad_request("beforeCardId is invalid"),
-                std.Overflow => return bad_request("beforeCardId is invalid"),
-            }
-            if parsed == 0 || parsed > 9_223_372_036_854_775_807u64 { return bad_request("beforeCardId is invalid") }
-            .Some(parsed.to_i64())
+    let before = match parse_before_card_id(body.before_card_id) {
+        .Ok(value) => value,
+        .Err(()) => return bad_request("beforeCardId is invalid"),
+    }
+    move_response(move_card(project, id, body.status, body.expected_version, before, principal.actor, now_ms())?)
+}
+
+pub fn reorder_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<ReorderRequest>(req) else { return bad_request("The body must contain expectedVersion") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    let before = match parse_before_card_id(body.before_card_id) {
+        .Ok(value) => value,
+        .Err(()) => return bad_request("beforeCardId is invalid"),
+    }
+    move_response(reorder_card(project, id, body.expected_version, before, principal.actor, now_ms())?)
+}
+
+pub fn merge_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<MergeRequest>(req) else { return bad_request("The body must contain expectedVersion, sourceCardId and sourceExpectedVersion") }
+    let .Some(source_id) = positive_decimal_id(body.source_card_id) else { return bad_request("sourceCardId is invalid") }
+    if id == source_id { return bad_request("sourceCardId must identify a different card") }
+    if body.expected_version < 1 || body.source_expected_version < 1 { return bad_request("The expected versions are invalid") }
+    let description: Option<str> = match body.description {
+        .Some(value) => {
+            let .Some(cleaned) = clean_optional_message(value, 4000) else { return bad_request("The description must contain at most 4000 characters") }
+            .Some(cleaned)
         },
         .None => .None,
     }
-    match move_card(project, id, body.status, body.expected_version, before, principal.actor, now_ms())? {
+    let tags: Option<Vec<str>> = match body.tags {
+        .Some(values) => {
+            let .Some(cleaned) = clean_tags(values) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    match merge_cards(project, id, body.expected_version, source_id, body.source_expected_version, description, tags, principal.actor, now_ms())? {
+        .Merged(rows) => merge_json(rows),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .SourceMissing => not_found("No such source card"),
+        .SameCard => bad_request("sourceCardId must identify a different card"),
+        .Stale => conflict("stale-card", "A card changed since it was read"),
+        .SourceAttentionOpen => conflict("source-attention-open", "The source card has an unresolved attention request"),
+        .DescriptionTooLong => conflict("merged-description-too-long", "The merged description would exceed 4000 characters"),
+        .TagsTooMany => conflict("merged-tags-too-many", "The merged tags would exceed 10 unique tags"),
+        .Corrupt => http.Response.status_problem(500),
+    }
+}
+
+pub fn split_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<SplitRequest>(req) else { return bad_request("The body must contain expectedVersion and cards") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    if body.cards.len() == 0 || body.cards.len() > 9 { return bad_request("cards must contain 1 to 9 child cards") }
+    let remaining_description: Option<str> = match body.remaining_description {
+        .Some(value) => {
+            let .Some(cleaned) = clean_optional_message(value, 4000) else { return bad_request("remainingDescription must contain at most 4000 characters") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    let children: Vec<SplitChild> = []
+    for input in body.cards {
+        let .Some(title) = clean_single_line(input.title, 200) else { return bad_request("Each child title must contain 1 to 200 characters on one line") }
+        let lane: Option<str> = match input.lane {
+            .Some(value) => {
+                let .Some(cleaned) = clean_single_line(value, 80) else { return bad_request("Each child lane must contain 1 to 80 characters on one line") }
+                .Some(cleaned)
+            },
+            .None => .None,
+        }
+        let .Some(description) = clean_optional_message(input.description ?? "", 4000) else { return bad_request("Each child description must contain at most 4000 characters") }
+        let .Some(tags) = clean_tags(input.tags ?? []) else { return bad_request("Each child's tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
+        children.push(SplitChild { title, lane, description, tags })
+    }
+    match split_card(project, id, body.expected_version, remaining_description, children, principal.actor, now_ms())? {
+        .Split(rows) => split_json(rows),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+    }
+}
+
+priv fn parse_before_card_id(value: Option<str>) -> Result<Option<i64>, ()> {
+    match value {
+        .Some(text) => {
+            let parsed: u64 = try { std.text.parse_u64(text)? } catch {
+                std.Malformed { .. } => return .Err(()),
+                std.Overflow => return .Err(()),
+            }
+            if parsed == 0 || parsed > 9_223_372_036_854_775_807u64 { return .Err(()) }
+            .Ok(.Some(parsed.to_i64()))
+        },
+        .None => .Ok(.None),
+    }
+}
+
+priv fn move_response(outcome: MoveCard) -> http.Response {
+    match outcome {
         .Moved(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -333,6 +500,22 @@ pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Respon
         .Stale => conflict("stale-card", "The card changed since it was read"),
         .Refused => forbidden("The agent can only move a Ready card to In Progress"),
     }
+}
+
+priv fn merge_json(rows: MergeRows) -> http.Response {
+    let .Some(card) = card_response(rows.card) else { return http.Response.status_problem(500) }
+    let .Some(source) = card_response(rows.source) else { return http.Response.status_problem(500) }
+    http.Response.json(200, MergeResponse { card, source })
+}
+
+priv fn split_json(rows: SplitRows) -> http.Response {
+    let .Some(card) = card_response(rows.card) else { return http.Response.status_problem(500) }
+    let children: Vec<CardResponse> = []
+    for row in rows.children {
+        let .Some(child) = card_response(row) else { return http.Response.status_problem(500) }
+        children.push(child)
+    }
+    http.Response.json(201, SplitResponse { card, children })
 }
 
 pub fn request_attention_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {

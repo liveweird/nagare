@@ -67,4 +67,11 @@ const credentials = (await tokens.json()).tokens;
 assert.ok(credentials.find((entry) => entry.label === "First coding agent")?.revokedAt);
 assert.equal(credentials.find((entry) => entry.label === "Spare coding agent")?.revokedAt, null);
 assert.ok(credentials.every((entry) => !Object.hasOwn(entry, "token")));
-console.log("Cards, attention history, comments, import receipts, and agent credential metadata survived recreating the containers.");
+
+const ordered = await fetch("http://127.0.0.1:8080/api/v1/projects/lane-workflow-check/board", {
+    headers: importHeaders,
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(ordered.status, 200);
+assert.deepEqual((await ordered.json()).lanes, ["Review", "Alpha", "Beta"]);
+console.log("Cards, attention history, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");

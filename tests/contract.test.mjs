@@ -625,3 +625,150 @@ test("owner-managed tokens isolate projects over HTTP and MCP and revoke indepen
     assert.equal((await listProjects(secondMcp, 3)).structuredContent.projects[0].slug, second.project);
     await call("GET", projectPath + "/board", { token: spare.token, params: first });
 });
+
+async function workflowFixture(slug, name) {
+    await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug, name } });
+    const params = { project: slug };
+    const credential = await call("POST", agentTokensPath, {
+        token: owner, status: 201, params, body: { label: name + " agent" },
+    });
+    const token = credential.token;
+    const create = (title, lane, extra = {}) => call("POST", projectPath + "/cards", {
+        token, params, status: 201, body: { title, lane, ...extra },
+    });
+    return { params, token, create };
+}
+
+test("scoped agents edit, reorder, merge, split, and browse cards with retained history", async () => {
+    const { params, token, create } = await workflowFixture("card-workflow-check", "Card workflow check");
+    const destination = await create("Review the delivery", "Planning", { description: "Check the 50% target", tags: ["delivery"] });
+    const source = await create("Keep source discussion", "Work", { description: "Vendor notes", tags: ["vendor"] });
+    const cardParams = { ...params, id: destination.id };
+    const sourceParams = { ...params, id: source.id };
+    const overview = await call("GET", projectPath + "/overview", { token, params });
+    assert.equal(overview.totalCards, 2);
+
+    const renamed = await call("POST", cardPath + "/details", {
+        token, params: cardParams, body: { expectedVersion: destination.version, title: "Review the revised delivery", lane: "Work" },
+    });
+    assert.deepEqual([renamed.description, renamed.tags, renamed.rank, renamed.statusSince],
+        [destination.description, destination.tags, destination.rank, destination.statusSince]);
+    const stale = await call("POST", cardPath + "/reorder", {
+        token, params: cardParams, status: 409, body: { expectedVersion: destination.version },
+    });
+    assert.equal(stale.type, "urn:nagare:problem:stale-card");
+    const reordered = await call("POST", cardPath + "/reorder", { token, params: cardParams, body: { expectedVersion: renamed.version } });
+    assert.equal(reordered.statusSince, renamed.statusSince);
+    assert.deepEqual((await call("GET", projectPath + "/board", { token, params })).cards.map(({ id }) => id), [source.id, destination.id]);
+
+    const moving = await call("POST", cardPath + "/move", {
+        token: owner, params: sourceParams, body: { status: "releasing", expectedVersion: source.version },
+    });
+    await call("POST", commentsPath, { token, params: sourceParams, status: 201, body: { requestId: "retained-note", body: "Retain this note." } });
+    const waiting = await call("POST", cardPath + "/attention", {
+        token, params: sourceParams, body: { question: "Can these notes move?", blocking: true, expectedVersion: moving.version },
+    });
+    const mergeBody = { expectedVersion: reordered.version, sourceCardId: source.id, sourceExpectedVersion: waiting.version };
+    const denied = await call("POST", cardPath + "/merge", { token, params: cardParams, status: 409, body: mergeBody });
+    assert.equal(denied.type, "urn:nagare:problem:source-attention-open");
+    assert.equal((await call("GET", cardPath, { token, params: cardParams })).version, reordered.version);
+    const answered = await call("POST", cardPath + "/attention/resolve", {
+        token: owner, params: sourceParams, body: { answer: "Keep the source history.", expectedVersion: waiting.version },
+    });
+    const merged = await call("POST", cardPath + "/merge", {
+        token, params: cardParams, body: { ...mergeBody, sourceExpectedVersion: answered.version },
+    });
+    assert.equal(merged.card.id, destination.id);
+    assert.equal(merged.card.status, "new");
+    assert.match(merged.card.description, /Vendor notes/);
+    assert.deepEqual(merged.card.tags, ["delivery", "vendor"]);
+    assert.ok(merged.source.archivedAt);
+    assert.equal(merged.source.status, "releasing");
+    assert.equal(merged.source.commentCount, 1);
+    assert.equal(merged.source.lastAnswer, "Keep the source history.");
+    await call("GET", cardPath, { token, params: sourceParams, status: 404 });
+    assert.equal((await call("GET", cardPath, { token: owner, params: sourceParams })).commentCount, 1);
+
+    const splitBody = { expectedVersion: merged.card.version, remainingDescription: "Keep the delivery review", cards: [
+        { title: "Check the 50% target", tags: ["delivery"] }, { title: "Ask the vendor", lane: "Follow-up" },
+    ] };
+    const split = await call("POST", cardPath + "/split", { token, params: cardParams, status: 201, body: splitBody });
+    assert.equal(split.card.description, splitBody.remainingDescription);
+    assert.deepEqual(split.children.map(({ title, lane, status }) => [title, lane, status]), [
+        ["Check the 50% target", "Work", "new"], ["Ask the vendor", "Follow-up", "new"],
+    ]);
+    await call("POST", cardPath + "/split", { token, params: cardParams, status: 409, body: splitBody });
+    const search = await call("GET", projectPath + "/cards", { token, params, query: { q: "50% TARGET", tag: "delivery" } });
+    assert.deepEqual(search.cards.map(({ id }) => id), [split.children[0].id]);
+    const firstPage = await call("GET", projectPath + "/cards", { token, params, query: { limit: 1 } });
+    const nextPage = await call("GET", projectPath + "/cards", { token, params, query: { limit: 1, before: firstPage.nextBefore } });
+    assert.notEqual(firstPage.cards[0].id, nextPage.cards[0].id);
+    assert.equal((await call("GET", projectPath + "/overview", { token, params })).totalCards, 3);
+
+    const after = overview.activityCursor;
+    let before;
+    const events = [];
+    do {
+        const page = await call("GET", projectPath + "/activity", { token, params, query: { after, limit: 2, ...(before ? { before } : {}) } });
+        events.push(...page.events);
+        before = page.nextBefore;
+    } while (before);
+    assert.equal(new Set(events.map(({ id }) => id)).size, events.length);
+    const absorbed = events.find(({ kind }) => kind === "merged_into");
+    assert.deepEqual([absorbed?.cardId, absorbed?.title, absorbed?.detail], [null, null, ""]);
+    assert.equal(events.find(({ kind }) => kind === "merged")?.detail, "");
+    assert.ok(events.some(({ kind }) => kind === "split_from"));
+    const restored = await call("POST", cardPath + "/restore", {
+        token: owner, params: sourceParams, body: { expectedVersion: merged.source.version },
+    });
+    assert.equal(restored.status, "releasing");
+    assert.equal(restored.lastAnswer, "Keep the source history.");
+});
+
+test("lane changes persist ordering, keep card status and rank, and reject stale selections", async () => {
+    const { params, token, create } = await workflowFixture("lane-workflow-check", "Lane workflow check");
+    const alpha = await create("Alpha task", "Alpha");
+    const beta = await create("First beta task", "Beta");
+    const otherBeta = await create("Keep this beta task", "Beta");
+    const gamma = await create("Gamma task", "Gamma");
+    const moving = await call("POST", cardPath + "/move", {
+        token: owner, params: { ...params, id: gamma.id }, body: { status: "in_progress", expectedVersion: gamma.version },
+    });
+    const lanes = projectPath + "/lanes";
+    const initial = await call("GET", lanes, { params, token });
+    assert.deepEqual(initial.lanes, ["Alpha", "Beta", "Gamma"]);
+    const ordered = await call("POST", lanes + "/reorder", {
+        params, token, body: { expectedRevision: initial.revision, lane: "Gamma", beforeLane: "Alpha" },
+    });
+    assert.deepEqual(ordered.lanes, ["Gamma", "Alpha", "Beta"]);
+    assert.deepEqual((await call("GET", projectPath + "/board", { params, token })).lanes, ordered.lanes);
+    await call("POST", lanes + "/merge", {
+        params, token, status: 409, body: { expectedRevision: initial.revision, source: "Gamma", target: "Beta" },
+    });
+    const merged = await call("POST", lanes + "/merge", {
+        params, token, body: { expectedRevision: ordered.revision, source: "Gamma", target: "Beta" },
+    });
+    const moved = await call("GET", cardPath, { params: { ...params, id: gamma.id }, token });
+    assert.deepEqual([moved.lane, moved.rank, moved.status, moved.statusSince], ["Beta", moving.rank, moving.status, moving.statusSince]);
+    assert.equal(moved.version, moving.version + 1);
+    await call("POST", lanes + "/split", {
+        params, token, status: 409, body: { expectedRevision: merged.revision, source: "Beta", lane: "Review", cardIds: [beta.id, alpha.id] },
+    });
+    assert.deepEqual(await call("GET", lanes, { params, token }), merged);
+
+    const rpc = await connectMcp(origin, token);
+    const invoke = async (id, name, args) => rpc({ id, method: "tools/call", params: { name, arguments: { ...params, ...args } } });
+    const split = await invoke(2, "split_lane", { expectedRevision: merged.revision, source: "Beta", lane: "Review", cardIds: [beta.id, gamma.id] });
+    assert.notEqual(split.isError, true);
+    assert.deepEqual(split.structuredContent.lanes, ["Alpha", "Beta", "Review"]);
+    const result = await invoke(3, "search_cards", { lane: "Beta" });
+    assert.deepEqual(result.structuredContent.cards.map(({ id }) => id), [otherBeta.id]);
+    const summary = await invoke(4, "get_project_overview", {});
+    assert.equal(summary.structuredContent.totalCards, 4);
+    const activity = await invoke(5, "list_activity", { after: ordered.revision });
+    assert.deepEqual(activity.structuredContent.events.map(({ kind, cardId }) => [kind, cardId]), [["lane_split", null], ["lanes_merged", null]]);
+    const outside = await invoke(6, "list_lanes", { project: "card-workflow-check" });
+    assert.equal(outside.isError, true);
+    const saved = await invoke(7, "reorder_lanes", { expectedRevision: split.structuredContent.revision, lane: "Review", beforeLane: "Alpha" });
+    assert.deepEqual(saved.structuredContent.lanes, ["Review", "Alpha", "Beta"]);
+});

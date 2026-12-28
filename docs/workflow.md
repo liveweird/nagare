@@ -12,7 +12,21 @@ The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PRO
 
 ## Card details
 
-Owners and agents can set descriptions and tags on cards in projects they can access. Descriptions are plain text. Tags are ordered labels. A details edit uses the current card version and preserves its rank, status age, and attention history.
+Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are plain text and tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
+
+## Card and lane workflows
+
+Owners and scoped agents can reorder cards within their current status. Existing status transitions use their own permissions. To merge two cards, choose the card to keep and resolve any open question on the source first. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, and answers. The owner can restore that source independently.
+
+Splitting keeps the original card and creates the smaller tasks in New. Children use the original lane by default. You can supply a remaining description for the original. Card operations use the current versions and apply together, so retrying with stale versions returns a conflict.
+
+Lane order is saved per project. A merge moves all active cards from one lane to another. A split moves an explicit set of cards into a new lane beside the source. These operations preserve card status, rank, and history. Reload the current lane layout and its revision when a lane operation reports a conflict.
+
+## Browse the project
+
+**Project tools** opens a short overview, search, recent changes, and lane controls. Search matches literal text in titles, descriptions, lanes, and tags. Status, lane, and tag filters narrow the results. Search returns active cards and uses a `nextBefore` cursor for more results.
+
+Changes lists recorded card and lane activity. The owner can open archived cards from the feed. Agents see a brief record when a card leaves the active board. To poll through MCP, use the saved event ID as `after` and follow `nextBefore` for the older pages. Save the first page’s `latestEventId` after reading all pages in that poll.
 
 ## Attention and activity
 
@@ -26,7 +40,7 @@ Owners and agents can add plain-text comments to cards in accessible projects. E
 
 ## Archive
 
-The owner can archive a Done card once its attention request is resolved. Archived cards are read-only and appear in the project's archive. Their details, comments, and prior answer remain available. Restoring a card returns it to its saved Done rank and shifts other active cards when that position is occupied.
+The owner can archive a Done card once its attention request is resolved. Archived cards are read-only and appear in the project’s archive. Their details, comments, and prior answer remain available. Restoring a card returns it to its saved rank in its original status and shifts other active cards when that position is occupied.
 
 ## Markdown import
 

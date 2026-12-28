@@ -10,6 +10,15 @@ const attentionSchema = z.object({
   blocking: z.boolean(),
   requestedBy: z.enum(["owner", "agent"]),
 });
+const titleSchema = z.string().min(1).max(200);
+const laneSchema = z.string().min(1).max(80);
+const cardIdSchema = z.string().min(1).max(200).refine(value => {
+  return value.trim() === value
+    && !Array.from(value).some(character => character < " " || character === "\u007f");
+}, "Card IDs must contain at most 200 visible characters without surrounding whitespace");
+const eventCursorSchema = z.string().regex(/^[1-9][0-9]{0,18}$/);
+const boardRevisionSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/);
+const browseLimitSchema = z.number().int().min(1).max(50);
 const descriptionSchema = z.string().refine(value => codePointCount(value.trim()) <= 4_000, "Must contain at most 4000 characters");
 const tagSchema = z.string().refine(value => {
   const trimmed = value.trim();
@@ -48,6 +57,55 @@ const cardSchema = z.object({
   attention: attentionSchema.nullable(),
   lastAnswer: z.string().min(1).max(4_000).nullable().optional(),
 });
+const laneLayoutSchema = z.object({
+  lanes: z.array(laneSchema),
+  revision: boardRevisionSchema,
+});
+const projectOverviewSchema = z.object({
+  totalCards: z.number().int().nonnegative(),
+  byStatus: z.array(z.object({ status: z.enum(cardStatuses), count: z.number().int().nonnegative() })),
+  lanes: z.array(z.object({ name: laneSchema, count: z.number().int().nonnegative() })),
+  attentionCount: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  recentCount: z.number().int().nonnegative(),
+  activityCursor: eventCursorSchema.nullable(),
+});
+const cardSearchResultSchema = z.object({
+  id: cardIdSchema,
+  title: titleSchema,
+  lane: laneSchema,
+  status: z.enum(cardStatuses),
+  rank: z.number().int(),
+  version: z.number().int().positive(),
+  needsAttention: z.boolean(),
+  blocked: z.boolean(),
+  commentCount: z.number().int().nonnegative(),
+  updatedAt: z.string().datetime(),
+});
+const cardSearchPageSchema = z.object({
+  cards: z.array(cardSearchResultSchema).max(50),
+  nextBefore: eventCursorSchema.nullable(),
+});
+const projectActivitySchema = z.object({
+  events: z.array(z.object({
+    id: eventCursorSchema,
+    cardId: cardIdSchema.nullable(),
+    title: titleSchema.nullable(),
+    kind: z.string(),
+    actor: z.enum(["owner", "agent"]),
+    detail: z.string().max(200),
+    createdAt: z.string().datetime(),
+    archived: z.boolean(),
+  })).max(50),
+  nextBefore: eventCursorSchema.nullable(),
+  latestEventId: eventCursorSchema.nullable(),
+});
+const splitCardInputSchema = z.object({
+  title: titleSchema,
+  lane: laneSchema.optional(),
+  description: descriptionSchema.optional(),
+  tags: tagsSchema.optional(),
+});
 
 export function createNagareMcpHandler(
   apiOrigin: string,
@@ -65,7 +123,7 @@ export function createNagareMcpHandler(
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
     { name: "nagare", version: "0.1.0" },
-    { maxToolInputElements: 32 },
+    { maxToolInputElements: 4_096 },
   );
 
   server.registerTool(
@@ -93,8 +151,95 @@ function buildServer(backend: BackendClient): McpServer {
     },
     async ({ project, status }) => toolResult(async () => {
       const board = await backend.getBoard(project);
-      return status === undefined ? board : { cards: board.cards.filter(card => card.status === status) };
+      return { cards: status === undefined ? board.cards : board.cards.filter(card => card.status === status) };
     }),
+  );
+
+  server.registerTool(
+    "get_project_overview",
+    {
+      title: "Get project overview",
+      description: "Summarize active cards, statuses, lanes, attention, blockers, recent changes, and the latest activity cursor.",
+      inputSchema: z.object({ project: z.string().min(1).describe("Project slug") }),
+      outputSchema: projectOverviewSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project }) => toolResult(() => backend.getProjectOverview(project)),
+  );
+
+  server.registerTool(
+    "search_cards",
+    {
+      title: "Search project cards",
+      description: "Search active cards and refine the results with any combination of status, lane, tag, cursor, and page limit filters.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        q: z.string().min(1).max(200).optional().describe("Literal case-insensitive text search"),
+        status: z.enum(cardStatuses).optional(),
+        lane: laneSchema.optional(),
+        tag: tagSchema.optional(),
+        before: eventCursorSchema.optional().describe("Return cards older than this card ID cursor"),
+        limit: browseLimitSchema.optional(),
+      }),
+      outputSchema: cardSearchPageSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project, q, status, lane, tag, before, limit }) => toolResult(() => backend.searchCards(project, {
+      ...(q === undefined ? {} : { q }),
+      ...(status === undefined ? {} : { status }),
+      ...(lane === undefined ? {} : { lane }),
+      ...(tag === undefined ? {} : { tag: tag.trim() }),
+      ...(before === undefined ? {} : { before }),
+      ...(limit === undefined ? {} : { limit }),
+    })),
+  );
+
+  server.registerTool(
+    "get_card",
+    {
+      title: "Get a card",
+      description: "Read one card by ID, including its details, attention state, and workflow position.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        cardId: cardIdSchema,
+      }),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project, cardId }) => toolResult(() => backend.getCard(project, cardId)),
+  );
+
+  server.registerTool(
+    "list_activity",
+    {
+      title: "List project activity",
+      description: "Read project changes newest first, optionally polling after a cursor or paging before one.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        after: eventCursorSchema.optional().describe("Only events newer than this event cursor"),
+        before: eventCursorSchema.optional().describe("Only events older than this event cursor"),
+        limit: browseLimitSchema.optional(),
+      }),
+      outputSchema: projectActivitySchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project, after, before, limit }) => toolResult(() => backend.listActivity(project, {
+      ...(after === undefined ? {} : { after }),
+      ...(before === undefined ? {} : { before }),
+      ...(limit === undefined ? {} : { limit }),
+    })),
+  );
+
+  server.registerTool(
+    "list_lanes",
+    {
+      title: "List project lanes",
+      description: "Read active lanes in saved order with the revision required for lane changes.",
+      inputSchema: z.object({ project: z.string().min(1).describe("Project slug") }),
+      outputSchema: laneLayoutSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project }) => toolResult(() => backend.listLanes(project)),
   );
 
   server.registerTool(
@@ -104,8 +249,8 @@ function buildServer(backend: BackendClient): McpServer {
       description: "Read up to 50 comments on a card, newest first, optionally continuing from a cursor.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
-        cardId: z.string().min(1),
-        before: z.string().regex(/^[1-9][0-9]*$/).optional().describe("Positive decimal comment cursor"),
+        cardId: cardIdSchema,
+        before: eventCursorSchema.optional().describe("Positive decimal comment cursor"),
       }),
       outputSchema: z.object({
         comments: z.array(commentSchema),
@@ -123,7 +268,7 @@ function buildServer(backend: BackendClient): McpServer {
       description: "Append a plain-text comment to a card. Retrying the same request ID is idempotent.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
-        cardId: z.string().min(1),
+        cardId: cardIdSchema,
         body: commentBodySchema,
         requestId: requestIdSchema,
       }),
@@ -164,21 +309,173 @@ function buildServer(backend: BackendClient): McpServer {
     "update_card_details",
     {
       title: "Update card details",
-      description: "Replace the description and tags on a card using its current version.",
+      description: "Update one or more card detail fields using its current version. Omitted fields are preserved.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
-        cardId: z.string().min(1),
+        cardId: cardIdSchema,
         expectedVersion: z.number().int().positive(),
-        description: descriptionSchema,
-        tags: tagsSchema,
+        title: titleSchema.optional(),
+        lane: laneSchema.optional(),
+        description: descriptionSchema.optional(),
+        tags: tagsSchema.optional(),
+      }).refine(
+        ({ title, lane, description, tags }) => title !== undefined || lane !== undefined || description !== undefined || tags !== undefined,
+        "Supply at least one of title, lane, description, or tags",
+      ),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion, title, lane, description, tags }) => toolResult(() => backend.updateCardDetails(
+      project,
+      cardId,
+      {
+        expectedVersion,
+        ...(title === undefined ? {} : { title }),
+        ...(lane === undefined ? {} : { lane }),
+        ...(description === undefined ? {} : { description }),
+        ...(tags === undefined ? {} : { tags: tags.map(tag => tag.trim()) }),
+      },
+    )),
+  );
+
+  server.registerTool(
+    "reorder_card",
+    {
+      title: "Reorder a card",
+      description: "Place a card before another card in its current status, or omit beforeCardId to move it to the end.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        cardId: cardIdSchema,
+        expectedVersion: z.number().int().positive(),
+        beforeCardId: cardIdSchema.optional().describe("Place before this card in the same status"),
       }),
       outputSchema: cardSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ project, cardId, expectedVersion, description, tags }) => toolResult(() => backend.updateCardDetails(
+    async ({ project, cardId, expectedVersion, beforeCardId }) => toolResult(() => backend.reorderCard(
       project,
       cardId,
-      { description, tags: tags.map(tag => tag.trim()), expectedVersion },
+      { expectedVersion, ...(beforeCardId === undefined ? {} : { beforeCardId }) },
+    )),
+  );
+
+  server.registerTool(
+    "merge_cards",
+    {
+      title: "Merge cards",
+      description: "Merge a source card into a destination card and archive the source, optionally replacing destination description or tags.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        cardId: cardIdSchema.describe("Destination card ID"),
+        expectedVersion: z.number().int().positive().describe("Destination card version"),
+        sourceCardId: cardIdSchema,
+        sourceExpectedVersion: z.number().int().positive(),
+        description: descriptionSchema.optional(),
+        tags: tagsSchema.optional(),
+      }),
+      outputSchema: z.object({ card: cardSchema, source: cardSchema }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion, sourceCardId, sourceExpectedVersion, description, tags }) => toolResult(
+      () => backend.mergeCards(project, cardId, {
+        expectedVersion,
+        sourceCardId,
+        sourceExpectedVersion,
+        ...(description === undefined ? {} : { description }),
+        ...(tags === undefined ? {} : { tags: tags.map(tag => tag.trim()) }),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "split_card",
+    {
+      title: "Split a card",
+      description: "Create one to nine smaller cards in New while retaining the original card and its history.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        cardId: cardIdSchema,
+        expectedVersion: z.number().int().positive(),
+        remainingDescription: descriptionSchema.optional(),
+        cards: z.array(splitCardInputSchema).min(1).max(9),
+      }),
+      outputSchema: z.object({ card: cardSchema, children: z.array(cardSchema) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion, remainingDescription, cards }) => toolResult(() => backend.splitCard(
+      project,
+      cardId,
+      {
+        expectedVersion,
+        ...(remainingDescription === undefined ? {} : { remainingDescription }),
+        cards: cards.map(card => ({
+          title: card.title,
+          ...(card.lane === undefined ? {} : { lane: card.lane }),
+          ...(card.description === undefined ? {} : { description: card.description }),
+          ...(card.tags === undefined ? {} : { tags: card.tags.map(tag => tag.trim()) }),
+        })),
+      },
+    )),
+  );
+
+  server.registerTool(
+    "reorder_lanes",
+    {
+      title: "Reorder project lanes",
+      description: "Place a lane before another active lane, or omit beforeLane to move it to the end.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        lane: laneSchema,
+        beforeLane: laneSchema.optional(),
+        expectedRevision: boardRevisionSchema,
+      }),
+      outputSchema: laneLayoutSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ project, lane, beforeLane, expectedRevision }) => toolResult(() => backend.reorderLanes(
+      project,
+      { lane, expectedRevision, ...(beforeLane === undefined ? {} : { beforeLane }) },
+    )),
+  );
+
+  server.registerTool(
+    "merge_lanes",
+    {
+      title: "Merge project lanes",
+      description: "Move all active cards from a source lane into a target lane, preserving statuses and ranks.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        source: laneSchema,
+        target: laneSchema,
+        expectedRevision: boardRevisionSchema,
+      }),
+      outputSchema: laneLayoutSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ project, source, target, expectedRevision }) => toolResult(() => backend.mergeLanes(
+      project,
+      { source, target, expectedRevision },
+    )),
+  );
+
+  server.registerTool(
+    "split_lane",
+    {
+      title: "Split a project lane",
+      description: "Move selected active cards from a source lane into a new adjacent lane while preserving statuses and ranks.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        source: laneSchema,
+        lane: laneSchema.describe("New lane name"),
+        cardIds: z.array(cardIdSchema).min(1).max(4_000).refine(ids => new Set(ids).size === ids.length, "Card IDs must be unique"),
+        expectedRevision: boardRevisionSchema,
+      }),
+      outputSchema: laneLayoutSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ project, source, lane, cardIds, expectedRevision }) => toolResult(() => backend.splitLane(
+      project,
+      { source, lane, cardIds, expectedRevision },
     )),
   );
 
@@ -189,9 +486,9 @@ function buildServer(backend: BackendClient): McpServer {
       description: "Move a Ready card to In progress using its current version. A stale version is rejected.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
-        cardId: z.string().min(1),
+        cardId: cardIdSchema,
         expectedVersion: z.number().int().positive(),
-        beforeCardId: z.string().min(1).optional().describe("Place before this card in In progress"),
+        beforeCardId: cardIdSchema.optional().describe("Place before this card in In progress"),
       }),
       outputSchema: cardSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -210,7 +507,7 @@ function buildServer(backend: BackendClient): McpServer {
       description: "Attach a specific owner-facing question to a card without changing its workflow status.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
-        cardId: z.string().min(1),
+        cardId: cardIdSchema,
         expectedVersion: z.number().int().positive(),
         question: z.string().min(1).max(4_000),
         blocking: z.boolean().describe("Whether work cannot continue before the answer"),

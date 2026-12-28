@@ -1,4 +1,14 @@
-import type { AddCommentResponse, BoardResponse, Card, CommentsResponse, ProjectsResponse } from "./domain.js";
+import type {
+  AddCommentResponse,
+  BoardResponse,
+  Card,
+  CardSearchPage,
+  CommentsResponse,
+  LaneLayout,
+  ProjectActivity,
+  ProjectOverview,
+  ProjectsResponse,
+} from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
 
 const forwardedResponseHeaders = ["cache-control", "content-type", "etag", "location", "www-authenticate", "x-request-id"];
@@ -51,6 +61,53 @@ export class BackendClient {
     return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/board`);
   }
 
+  getProjectOverview(project: string): Promise<ProjectOverview> {
+    return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/overview`);
+  }
+
+  listActivity(
+    project: string,
+    filters: { after?: string; before?: string; limit?: number } = {},
+  ): Promise<ProjectActivity> {
+    return this.#json("GET", withQuery(`/api/v1/projects/${encodeURIComponent(project)}/activity`, filters));
+  }
+
+  listLanes(project: string): Promise<LaneLayout> {
+    return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/lanes`);
+  }
+
+  reorderLanes(
+    project: string,
+    input: { lane: string; beforeLane?: string; expectedRevision: string },
+  ): Promise<LaneLayout> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/lanes/reorder`, input);
+  }
+
+  mergeLanes(
+    project: string,
+    input: { source: string; target: string; expectedRevision: string },
+  ): Promise<LaneLayout> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/lanes/merge`, input);
+  }
+
+  splitLane(
+    project: string,
+    input: { source: string; lane: string; cardIds: string[]; expectedRevision: string },
+  ): Promise<LaneLayout> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/lanes/split`, input);
+  }
+
+  searchCards(
+    project: string,
+    filters: { q?: string; status?: string; lane?: string; tag?: string; before?: string; limit?: number } = {},
+  ): Promise<CardSearchPage> {
+    return this.#json("GET", withQuery(`/api/v1/projects/${encodeURIComponent(project)}/cards`, filters));
+  }
+
+  getCard(project: string, cardId: string): Promise<Card> {
+    return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}`);
+  }
+
   listComments(project: string, cardId: string, before?: string): Promise<CommentsResponse> {
     const path = `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/comments`;
     return this.#json("GET", before === undefined ? path : `${path}?${new URLSearchParams({ before })}`);
@@ -75,11 +132,57 @@ export class BackendClient {
   updateCardDetails(
     project: string,
     cardId: string,
-    input: { description: string; tags: string[]; expectedVersion: number },
+    input: { expectedVersion: number; title?: string; lane?: string; description?: string; tags?: string[] },
   ): Promise<Card> {
     return this.#json(
       "POST",
       `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/details`,
+      input,
+    );
+  }
+
+  reorderCard(
+    project: string,
+    cardId: string,
+    input: { expectedVersion: number; beforeCardId?: string },
+  ): Promise<Card> {
+    return this.#json(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/reorder`,
+      input,
+    );
+  }
+
+  mergeCards(
+    project: string,
+    cardId: string,
+    input: {
+      expectedVersion: number;
+      sourceCardId: string;
+      sourceExpectedVersion: number;
+      description?: string;
+      tags?: string[];
+    },
+  ): Promise<{ card: Card; source: Card }> {
+    return this.#json(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/merge`,
+      input,
+    );
+  }
+
+  splitCard(
+    project: string,
+    cardId: string,
+    input: {
+      expectedVersion: number;
+      remainingDescription?: string;
+      cards: { title: string; lane?: string; description?: string; tags?: string[] }[];
+    },
+  ): Promise<{ card: Card; children: Card[] }> {
+    return this.#json(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/split`,
       input,
     );
   }
@@ -175,17 +278,32 @@ export class BackendClient {
         || (segments.length === 7 && (
           segments[6] === "details"
           || segments[6] === "move"
+          || segments[6] === "reorder"
+          || segments[6] === "merge"
+          || segments[6] === "split"
           || segments[6] === "attention"
           || segments[6] === "archive"
           || segments[6] === "restore"
         ))
         || (segments.length === 8 && segments[6] === "attention" && segments[7] === "resolve")
       );
-      if (project && (cardWrite || newComment || newMarkdownImport)) this.#publish({ type: "board", project });
+      const laneWrite = segments.length === 6
+        && segments[4] === "lanes"
+        && (segments[5] === "reorder" || segments[5] === "merge" || segments[5] === "split");
+      if (project && (cardWrite || laneWrite || newComment || newMarkdownImport)) this.#publish({ type: "board", project });
     } catch {
       // Notifications are advisory and must not turn a committed write into an apparent failure.
     }
   }
+}
+
+function withQuery(path: string, values: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    if (value !== undefined) query.set(name, String(value));
+  }
+  const encoded = query.toString();
+  return encoded === "" ? path : `${path}?${encoded}`;
 }
 
 interface RelayRequest {

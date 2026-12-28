@@ -69,6 +69,57 @@ export interface ImportPreview {
 
 export interface Board {
   cards: Card[];
+  lanes?: string[];
+}
+
+export interface ProjectOverview {
+  totalCards: number;
+  byStatus: { status: Status; count: number }[];
+  lanes: { name: string; count: number }[];
+  attentionCount: number;
+  blockedCount: number;
+  recentCount: number;
+  activityCursor: string | null;
+}
+
+export interface CardSearchResult {
+  id: string;
+  title: string;
+  lane: string;
+  status: Status;
+  rank: number;
+  version: number;
+  needsAttention: boolean;
+  blocked: boolean;
+  commentCount: number;
+  updatedAt: string;
+}
+
+export interface CardsPage {
+  cards: CardSearchResult[];
+  nextBefore: string | null;
+}
+
+export interface ActivityEvent {
+  id: string;
+  cardId: string | null;
+  title: string | null;
+  kind: string;
+  actor: Actor;
+  detail: string;
+  createdAt: string;
+  archived: boolean;
+}
+
+export interface ActivityPage {
+  events: ActivityEvent[];
+  nextBefore: string | null;
+  latestEventId: string | null;
+}
+
+export interface LanesState {
+  lanes: string[];
+  revision: string;
 }
 
 export const STATUS_LABEL: Record<Status, string> = {

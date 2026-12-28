@@ -21,6 +21,8 @@ Back up the database before upgrading. Run `make up` with the newer code to appl
 
 Choose **Import Markdown** from a project board to preview an existing checklist before adding its new cards. Open a card to edit its description and tags, read or add comments, and handle questions in **Needs you**. Archive completed cards from their details, and use **Archive** on the project board to read their history or restore them.
 
+Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. **Move card** supports reordering, and **Card workflows** supports merging and splitting cards.
+
 Open the **Owner** menu and choose **Appearance** to set **System**, **Light**, or **Dark**. Nagare remembers the choice in this browser.
 
 ## Connect an agent
@@ -102,6 +104,8 @@ In either client, ask it to use Nagare’s `list_projects` tool and then `list_c
 Call `start_card` with the current version of a Ready card. Call `request_attention` with a specific question. After an owner answers it, the card's latest answer is visible through `list_cards`.
 
 Use `update_card_details` with the current version to update the description and tags. Use `list_comments` and `add_comment` for ordinary discussion. When retrying an `add_comment` call after a connection failure, reuse its request ID.
+
+Use `get_project_overview`, `search_cards`, `get_card`, and `list_activity` to browse the board. `update_card_details` can also change the title or lane. Use `reorder_card`, `merge_cards`, and `split_card` with current card versions. Use `list_lanes` to get the revision for `reorder_lanes`, `merge_lanes`, or `split_lane`. See the [workflow notes](docs/workflow.md) for merge and split behavior.
 
 ## Development
 
