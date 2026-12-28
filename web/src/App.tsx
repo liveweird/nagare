@@ -1223,6 +1223,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.3.0</span><h2>Card relationships and checklists</h2><p>Prerequisites, subtasks, checklist progress, and bulk Markdown import from the board and MCP.</p></article>
       <article><span>0.2.0</span><h2>Project workflows</h2><p>Project-scoped tokens, card and lane workflows, project search and activity, and a choice of appearance.</p></article>
       <article><span>0.1.0</span><h2>The first current</h2><p>A compact project board, attention handoffs, owner inbox, and agent-ready API.</p></article>
     </section>
