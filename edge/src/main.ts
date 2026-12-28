@@ -3,7 +3,6 @@ import { createApp } from "./app.js";
 const port = readPort(process.env.PORT);
 const { app, close } = createApp({
   apiOrigin: process.env.NAGARE_API_ORIGIN ?? "http://api:8080",
-  agentToken: requiredEnvironment("NAGARE_AGENT_TOKEN"),
   webRoot: process.env.NAGARE_WEB_ROOT ?? "/app/web",
 });
 
@@ -15,12 +14,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     void close().finally(() => listener.close(() => process.exit(0)));
   });
-}
-
-function requiredEnvironment(name: string): string {
-  const value = process.env[name];
-  if (value === undefined || value === "") throw new Error(`${name} is required`);
-  return value;
 }
 
 function readPort(value: string | undefined): number {

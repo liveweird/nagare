@@ -61,4 +61,55 @@ export interface ProjectsResponse {
 
 export interface BoardResponse {
   cards: Card[];
+  lanes?: string[];
+}
+
+export interface LaneLayout {
+  lanes: string[];
+  revision: string;
+}
+
+export interface ProjectOverview {
+  totalCards: number;
+  byStatus: { status: CardStatus; count: number }[];
+  lanes: { name: string; count: number }[];
+  attentionCount: number;
+  blockedCount: number;
+  recentCount: number;
+  activityCursor: string | null;
+}
+
+export interface CardSearchResult {
+  id: string;
+  title: string;
+  lane: string;
+  status: CardStatus;
+  rank: number;
+  version: number;
+  needsAttention: boolean;
+  blocked: boolean;
+  commentCount: number;
+  updatedAt: string;
+}
+
+export interface CardSearchPage {
+  cards: CardSearchResult[];
+  nextBefore: string | null;
+}
+
+export interface ProjectActivityEvent {
+  id: string;
+  cardId: string | null;
+  title: string | null;
+  kind: string;
+  actor: "owner" | "agent";
+  detail: string;
+  createdAt: string;
+  archived: boolean;
+}
+
+export interface ProjectActivity {
+  events: ProjectActivityEvent[];
+  nextBefore: string | null;
+  latestEventId: string | null;
 }

@@ -387,3 +387,134 @@ test("appearance stays active on the page when browser storage is blocked", asyn
     await expect(appearance).toHaveValue("dark");
     await expect(canvas).toHaveCSS("background-color", "rgb(16, 25, 30)");
 });
+
+test("the owner can issue, copy once, and revoke a token on its project board", async ({ page, context, request }) => {
+    const first = { slug: "browser-token-board", name: "Token management board" };
+    const second = { slug: "browser-other-token-board", name: "Other token management board" };
+    const cardTitle = "Keep card details open while managing agent access";
+    const label = "Claude Code browser test";
+    for (const data of [first, second]) {
+        const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data });
+        expect(created.status()).toBe(201);
+    }
+    const created = await request.post(`${origin}/api/v1/projects/${first.slug}/cards`, {
+        headers: ownerHeaders, data: { title: cardTitle, lane: "Quality" },
+    });
+    expect(created.status()).toBe(201);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+
+    await openOwnerBoard(page);
+    await page.getByRole("button", { name: first.name, exact: true }).click();
+    await page.getByRole("button", { name: "Open " + cardTitle, exact: true }).click();
+    const ownerMenu = page.getByLabel("Owner details", { exact: true });
+    async function openTokens(name) {
+        if (!(await ownerMenu.evaluate((summary) => summary.parentElement.open))) await ownerMenu.press("Enter");
+        await page.getByRole("button", { name: "Agent tokens", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "Agent tokens for " + name, exact: true });
+        await expect(dialog).toBeVisible();
+        return dialog;
+    }
+
+    const dialog = await openTokens(first.name);
+    await expect(dialog.getByLabel("MCP URL", { exact: true })).toHaveValue(`${origin}/mcp`);
+    await dialog.getByLabel("Label", { exact: true }).fill(label);
+    await dialog.getByRole("button", { name: "Create token", exact: true }).click();
+    const secret = dialog.getByLabel("Agent token", { exact: true });
+    await expect(secret).toBeVisible();
+    expect(await secret.evaluate((input) => /^nagare_agent_[0-9a-f]{64}$/.test(input.value))).toBe(true);
+    await dialog.getByRole("button", { name: "Copy agent token", exact: true }).click();
+    await expect.poll(() => secret.evaluate(async (input) => (await navigator.clipboard.readText()) === input.value)).toBe(true);
+    await expect(dialog.getByText("Agent token copied.", { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 700 });
+    expect(await dialog.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.bottom <= window.innerHeight;
+    })).toBe(true);
+    await dialog.getByRole("button", { name: "Close agent tokens", exact: true }).click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.getByRole("complementary", { name: "Card details: " + cardTitle })).toBeVisible();
+
+    await page.getByRole("button", { name: second.name, exact: true }).click();
+    const other = await openTokens(second.name);
+    await expect(other.getByText(label, { exact: true })).toHaveCount(0);
+    await other.getByRole("button", { name: "Close agent tokens", exact: true }).click();
+
+    await page.getByRole("button", { name: first.name, exact: true }).click();
+    const reopened = await openTokens(first.name);
+    await expect(reopened.getByText(label, { exact: true })).toBeVisible();
+    await expect(reopened.getByLabel("Agent token", { exact: true })).toHaveCount(0);
+    page.once("dialog", (confirmation) => confirmation.accept());
+    await reopened.getByRole("button", { name: "Revoke " + label, exact: true }).click();
+    await expect(reopened.getByText("Revoked", { exact: true })).toBeVisible();
+});
+
+test("the owner can restructure cards and lanes and browse project changes", async ({ page, request }) => {
+    const boardProject = { slug: "browser-workflows", name: "Browser workflow check" };
+    const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: boardProject });
+    expect(created.status()).toBe(201);
+    for (const [title, lane] of [["Draft the launch", "Planning"], ["Listen to feedback", "Engineering"], ["Schedule handoff", "Engineering"]]) {
+        const card = await request.post(`${origin}/api/v1/projects/${boardProject.slug}/cards`, { headers: ownerHeaders, data: { title, lane } });
+        expect(card.status()).toBe(201);
+    }
+    await openOwnerBoard(page);
+    await page.getByRole("button", { name: boardProject.name, exact: true }).click();
+    await page.getByRole("button", { name: "Open Draft the launch", exact: true }).click();
+    const previous = page.getByRole("complementary", { name: "Card details: Draft the launch" });
+    await previous.getByRole("button", { name: "Edit details", exact: true }).click();
+    await previous.getByLabel("Title", { exact: true }).fill("Plan the release");
+    await previous.getByLabel("Lane", { exact: true }).fill("Delivery");
+    await previous.getByRole("button", { name: "Save details", exact: true }).click();
+
+    const details = page.getByRole("complementary", { name: "Card details: Plan the release" });
+    await expect(details).toBeVisible();
+    await details.getByRole("button", { name: "Split into cards", exact: true }).click();
+    const childTitle = details.getByRole("group", { name: "New child 1" }).getByLabel("Title", { exact: true });
+    await childTitle.fill("Confirm release time");
+    await childTitle.press("Escape");
+    await expect(childTitle).toHaveValue("Confirm release time");
+    await details.getByRole("button", { name: "Split into 1 card", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Open Confirm release time", exact: true })).toBeVisible();
+    await details.getByRole("button", { name: "Merge another card", exact: true }).click();
+    await details.getByRole("combobox", { name: "Card to merge", exact: true }).selectOption({ label: "Listen to feedback" });
+    const combined = details.getByRole("textbox", { name: "Replacement description (optional)", exact: true });
+    await combined.fill("Include the feedback in the release plan.");
+    await combined.press("Escape");
+    await expect(combined).toHaveValue("Include the feedback in the release plan.");
+    await details.getByRole("button", { name: "Merge cards", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Open Listen to feedback", exact: true })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Project tools", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Browser workflow check tools" });
+    await expect(dialog.getByText("Active cards", { exact: true })).toBeVisible();
+    const navigation = dialog.getByRole("navigation", { name: "Project tools" });
+    await navigation.getByRole("button", { name: "Search", exact: true }).click();
+    await dialog.getByLabel("Keywords", { exact: true }).fill("release time");
+    await dialog.getByRole("button", { name: "Search", exact: true }).last().click();
+    await dialog.getByRole("button", { name: /^Confirm release time/ }).click();
+    await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Project tools", exact: true }).click();
+    await navigation.getByRole("button", { name: "Lanes", exact: true }).click();
+    const order = dialog.locator("form").filter({ has: page.getByRole("heading", { name: "Reorder a lane" }) });
+    await order.getByRole("combobox", { name: "Lane", exact: true }).selectOption("Engineering");
+    await order.getByRole("combobox", { name: "Place before", exact: true }).selectOption("Delivery");
+    await order.getByRole("button", { name: "Reorder lane", exact: true }).click();
+    await expect(dialog.locator(".lane-order-list li")).toHaveText(["Engineering", "Delivery"]);
+    const splitLane = dialog.locator("form").filter({ has: page.getByRole("heading", { name: "Split cards into a new lane" }) });
+    await splitLane.getByRole("combobox", { name: "Source lane", exact: true }).selectOption("Delivery");
+    await splitLane.getByLabel("New lane", { exact: true }).fill("Timing");
+    await splitLane.getByRole("checkbox", { name: "Confirm release time", exact: true }).check();
+    await splitLane.getByRole("button", { name: "Split lane", exact: true }).click();
+    await expect(dialog.locator(".lane-order-list li")).toHaveText(["Engineering", "Delivery", "Timing"]);
+    const mergeLane = dialog.locator("form").filter({ has: page.getByRole("heading", { name: "Merge lanes", exact: true }) });
+    await mergeLane.getByRole("combobox", { name: "Source lane", exact: true }).selectOption("Timing");
+    await mergeLane.getByRole("combobox", { name: "Target lane", exact: true }).selectOption("Engineering");
+    await mergeLane.getByRole("button", { name: "Merge lane", exact: true }).click();
+    await expect(dialog.locator(".lane-order-list li")).toHaveText(["Engineering", "Delivery"]);
+    await expect(mergeLane.getByRole("combobox", { name: "Source lane", exact: true })).toHaveValue("Engineering");
+    await expect(mergeLane.getByRole("combobox", { name: "Target lane", exact: true })).toHaveValue("");
+    await navigation.getByRole("button", { name: "Changes", exact: true }).click();
+    await expect(dialog.getByText("Delivery → Timing (1 card)", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Close project tools", exact: true }).click();
+    await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
+});

@@ -1,0 +1,268 @@
+/// Read-only board discovery endpoints. Cursor pages fetch one extra row so the
+/// continuation cursor always identifies the last item returned to the caller.
+namespace nagare_api
+
+@derive(http.Query)
+priv struct CardSearchQuery {
+    q: Option<str>,
+    status: Option<str>,
+    lane: Option<str>,
+    tag: Option<str>,
+    before: Option<str>,
+    limit: Option<str>,
+}
+
+priv struct CardSearchFilters {
+    q: str,
+    status: str,
+    lane: str,
+    tag: str,
+    before: i64,
+    fetch: i64,
+}
+
+@derive(http.Query)
+priv struct ActivityQuery {
+    after: Option<str>,
+    before: Option<str>,
+    limit: Option<str>,
+}
+
+@derive(std.Json)
+priv struct StatusCount { status: str, count: i64 }
+
+@derive(std.Json)
+priv struct LaneCount { name: str, count: i64 }
+
+@derive(std.Json)
+priv struct OverviewResponse {
+    @std.Json(rename: "totalCards") total_cards: i64,
+    @std.Json(rename: "byStatus") by_status: Vec<StatusCount>,
+    lanes: Vec<LaneCount>,
+    @std.Json(rename: "attentionCount") attention_count: i64,
+    @std.Json(rename: "blockedCount") blocked_count: i64,
+    @std.Json(rename: "recentCount") recent_count: i64,
+    @std.Json(rename: "activityCursor") activity_cursor: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct OverviewRow {
+    total_cards: i64,
+    by_status_json: str,
+    lanes_json: str,
+    attention_count: i64,
+    blocked_count: i64,
+    recent_count: i64,
+    activity_cursor: Option<str>,
+}
+
+@derive(std.Json)
+priv struct CardSummary {
+    id: str,
+    title: str,
+    lane: str,
+    status: str,
+    rank: i64,
+    version: i64,
+    @std.Json(rename: "needsAttention") needs_attention: bool,
+    blocked: bool,
+    @std.Json(rename: "commentCount") comment_count: i64,
+    @std.Json(rename: "updatedAt") updated_at: str,
+}
+
+@derive(std.Json)
+priv struct CardSearchResponse {
+    cards: Vec<CardSummary>,
+    @std.Json(rename: "nextBefore") next_before: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct CardSummaryRow {
+    id: i64,
+    title: str,
+    lane: str,
+    status: str,
+    rank: i64,
+    version: i64,
+    needs_attention: bool,
+    blocked: bool,
+    comment_count: i64,
+    updated_at: str,
+}
+
+@derive(std.Json)
+priv struct ActivityEvent {
+    id: str,
+    @std.Json(rename: "cardId") card_id: Option<str>,
+    title: Option<str>,
+    kind: str,
+    actor: str,
+    detail: str,
+    @std.Json(rename: "createdAt") created_at: str,
+    archived: bool,
+}
+
+@derive(std.Json)
+priv struct ActivityResponse {
+    events: Vec<ActivityEvent>,
+    @std.Json(rename: "nextBefore") next_before: Option<str>,
+    @std.Json(rename: "latestEventId") latest_event_id: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct ActivityRow {
+    id: Option<i64>,
+    card_id: Option<i64>,
+    title: Option<str>,
+    kind: Option<str>,
+    actor: Option<str>,
+    detail: Option<str>,
+    created_at: Option<str>,
+    archived: Option<bool>,
+    latest_event_id: Option<str>,
+}
+
+pub fn overview_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(row) = overview_row(project, principal.actor == .Owner)? else { return not_found("No such project") }
+    let by_status: Vec<StatusCount> = try { std.json.decode<Vec<StatusCount>>(row.by_status_json)? } catch {
+        std.json.Bad { .. } => return http.Response.status_problem(500),
+    }
+    let lanes: Vec<LaneCount> = try { std.json.decode<Vec<LaneCount>>(row.lanes_json)? } catch {
+        std.json.Bad { .. } => return http.Response.status_problem(500),
+    }
+    http.Response.json(200, OverviewResponse {
+        total_cards: row.total_cards,
+        by_status,
+        lanes,
+        attention_count: row.attention_count,
+        blocked_count: row.blocked_count,
+        recent_count: row.recent_count,
+        activity_cursor: row.activity_cursor.clone(),
+    })
+}
+
+pub fn search_cards_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let query_text: str = std.bytes.to_str(req.query()) ?? return bad_request("The card search query is invalid")
+    let query: CardSearchQuery = try { http.parse_query<CardSearchQuery>(query_text)? } catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } |
+            http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } =>
+            return bad_request("The card search query is invalid"),
+    }
+    if query.q is .Some(q) && !valid_search_text(q) { return bad_request("q must contain 1 to 200 characters") }
+    if query.status is .Some(status) && !valid_status(status) { return bad_request("status is invalid") }
+    let lane = match query.lane { .Some(value) => clean_single_line(value, 80) ?? return bad_request("lane is invalid"), .None => "" }
+    let tag = match query.tag { .Some(value) => clean_single_line(value, 40) ?? return bad_request("tag is invalid"), .None => "" }
+    let before = match query.before {
+        .Some(text) => positive_decimal_id(text) ?? return bad_request("before is invalid"),
+        .None => 0,
+    }
+    let limit = parse_page_limit(query.limit) ?? return bad_request("limit must be an integer from 1 to 50")
+    if !project_exists(project)? { return not_found("No such project") }
+    let rows = search_card_rows(project, CardSearchFilters {
+        q: query.q ?? "", status: query.status ?? "", lane, tag,
+        before, fetch: limit + 1,
+    })?
+    let has_more = rows.len() > limit.to_u64()
+    let cards: Vec<CardSummary> = []
+    for row in rows {
+        if cards.len() == limit.to_u64() { break }
+        cards.push(CardSummary {
+            id: "${row.id}", title: row.title.clone(), lane: row.lane.clone(), status: row.status.clone(),
+            rank: row.rank, version: row.version, needs_attention: row.needs_attention, blocked: row.blocked,
+            comment_count: row.comment_count, updated_at: row.updated_at.clone(),
+        })
+    }
+    let next_before: Option<str> = if has_more { .Some(cards[cards.len() - 1].id.clone()) } else { .None }
+    http.Response.json(200, CardSearchResponse { cards, next_before })
+}
+
+pub fn read_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = positive_decimal_id(req.param(1) ?? "") else { return bad_request("The card id is invalid") }
+    if !project_exists(project)? { return not_found("No such project") }
+    let include_archived = principal.actor == .Owner
+    let .Some(row) = project_card_row(project, id, include_archived)? else { return not_found("No such card") }
+    let .Some(card) = card_response(row) else { return http.Response.status_problem(500) }
+    http.Response.json(200, card)
+}
+
+pub fn board_activity_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let query_text: str = std.bytes.to_str(req.query()) ?? return bad_request("The activity query is invalid")
+    let query: ActivityQuery = try { http.parse_query<ActivityQuery>(query_text)? } catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } |
+            http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } =>
+            return bad_request("The activity query is invalid"),
+    }
+    let after = match query.after {
+        .Some(text) => positive_decimal_id(text) ?? return bad_request("after is invalid"),
+        .None => 0,
+    }
+    let before = match query.before {
+        .Some(text) => positive_decimal_id(text) ?? return bad_request("before is invalid"),
+        .None => 0,
+    }
+    let limit = parse_page_limit(query.limit) ?? return bad_request("limit must be an integer from 1 to 50")
+    let owner = principal.actor == .Owner
+    let .Some(rows) = activity_rows(project, owner, after, before, limit + 1)? else { return not_found("No such project") }
+    let latest_event_id: Option<str> = if rows.len() == 0 { .None } else { rows[0].latest_event_id.clone() }
+    let has_more = rows.len() > limit.to_u64()
+    let events: Vec<ActivityEvent> = []
+    for row in rows {
+        if events.len() == limit.to_u64() { break }
+        let .Some(id) = row.id else { continue }
+        events.push(ActivityEvent {
+            id: "${id}", card_id: optional_id(row.card_id), title: row.title.clone(), kind: row.kind.clone() ?? "",
+            actor: row.actor.clone() ?? "", detail: row.detail.clone() ?? "", created_at: row.created_at.clone() ?? "",
+            archived: row.archived ?? false,
+        })
+    }
+    let next_before: Option<str> = if has_more { .Some(events[events.len() - 1].id.clone()) } else { .None }
+    http.Response.json(200, ActivityResponse { events, next_before, latest_event_id })
+}
+
+priv fn valid_search_text(value: str) -> bool {
+    let count: u64 = 0
+    for _ in value.chars() {
+        count = count + 1
+        if count > 200 { return false }
+    }
+    count > 0
+}
+
+priv fn parse_page_limit(value: Option<str>) -> Option<i64> {
+    let text = value ?? "20"
+    let limit = positive_decimal_id(text)?
+    if limit > 50 { .None } else { .Some(limit) }
+}
+
+priv fn optional_id(value: Option<i64>) -> Option<str> {
+    match value { .Some(id) => .Some("${id}"), .None => .None }
+}
+
+priv fn overview_row(project: str, owner: bool) -> Option<OverviewRow> needs { sql.Db } fails { sql.Error } {
+    sql"WITH p AS (SELECT id FROM projects WHERE slug = $project), active AS (SELECT c.* FROM cards AS c JOIN p ON p.id = c.project_id WHERE c.archived_at IS NULL), status_counts AS (SELECT status, COUNT(*)::bigint AS count FROM active GROUP BY status), lane_counts AS (SELECT lane, COUNT(*)::bigint AS count FROM active GROUP BY lane) SELECT (SELECT COUNT(*)::bigint FROM active) AS total_cards, COALESCE((SELECT json_agg(json_build_object('status', status, 'count', count) ORDER BY CASE status WHEN 'new' THEN 1 WHEN 'accepted' THEN 2 WHEN 'ready' THEN 3 WHEN 'in_progress' THEN 4 WHEN 'on_hold' THEN 5 WHEN 'releasing' THEN 6 ELSE 7 END)::text FROM status_counts), '[]') AS by_status_json, COALESCE((SELECT json_agg(json_build_object('name', lane, 'count', count) ORDER BY lane)::text FROM lane_counts), '[]') AS lanes_json, (SELECT COUNT(*)::bigint FROM active AS c WHERE EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL)) AS attention_count, (SELECT COUNT(*)::bigint FROM active AS c WHERE EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking)) AS blocked_count, (SELECT COUNT(*)::bigint FROM active WHERE updated_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours') AS recent_count, (SELECT MAX(e.id)::text FROM card_events AS e LEFT JOIN cards AS c ON c.id = e.card_id WHERE (e.project_id = (SELECT id FROM p) OR c.project_id = (SELECT id FROM p)) AND ($owner OR e.project_id IS NOT NULL OR c.archived_at IS NULL OR e.kind IN ('archived', 'merged_into'))) AS activity_cursor FROM p".query_opt<OverviewRow>()?
+}
+
+priv fn search_card_rows(project: str, filters: CardSearchFilters) -> Vec<CardSummaryRow> needs { sql.Db } fails { sql.Error } {
+    let q = filters.q
+    let status = filters.status
+    let lane = filters.lane
+    let tag = filters.tag
+    let before = filters.before
+    let fetch = filters.fetch
+    sql"SELECT c.id, c.title, c.lane, c.status, c.rank, c.version, EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL) AS needs_attention, EXISTS (SELECT 1 FROM attention_requests AS a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) AS blocked, (SELECT COUNT(*)::bigint FROM card_comments AS cc WHERE cc.card_id = c.id) AS comment_count, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at FROM cards AS c JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.archived_at IS NULL AND ($before = 0 OR c.id < $before) AND ($status = '' OR c.status = $status) AND ($lane = '' OR c.lane = $lane) AND ($tag = '' OR c.tags @> jsonb_build_array($tag::text)) AND ($q = '' OR position(lower($q) in lower(c.title)) > 0 OR position(lower($q) in lower(c.description)) > 0 OR position(lower($q) in lower(c.lane)) > 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(c.tags) AS search_tag(value) WHERE position(lower($q) in lower(search_tag.value)) > 0)) ORDER BY c.id DESC LIMIT $fetch".query_as<CardSummaryRow>()?
+}
+
+priv fn activity_rows(project: str, owner: bool, after: i64, before: i64, fetch: i64) -> Option<Vec<ActivityRow>> needs { sql.Db } fails { sql.Error } {
+    let exists = project_exists(project)?
+    if !exists { return .None }
+    let rows = sql"WITH p AS (SELECT id FROM projects WHERE slug = $project), visible AS (SELECT e.id, CASE WHEN $owner OR c.archived_at IS NULL THEN e.card_id END AS card_id, CASE WHEN $owner OR c.archived_at IS NULL THEN c.title END AS title, e.kind, e.actor, CASE WHEN $owner OR (c.archived_at IS NULL AND e.kind NOT IN ('merged', 'merged_into', 'split', 'split_from')) THEN LEFT(e.detail, 200) ELSE '' END AS detail, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, c.archived_at IS NOT NULL AS archived FROM card_events AS e CROSS JOIN p LEFT JOIN cards AS c ON c.id = e.card_id WHERE (e.project_id = p.id OR c.project_id = p.id) AND ($owner OR e.project_id = p.id OR c.archived_at IS NULL OR e.kind IN ('archived', 'merged_into'))), latest AS (SELECT MAX(id)::text AS latest_event_id FROM visible), page AS (SELECT id, card_id, title, kind, actor, detail, created_at, archived FROM visible WHERE id > $after AND ($before = 0 OR id < $before) ORDER BY id DESC LIMIT $fetch) SELECT page.id, page.card_id, page.title, page.kind, page.actor, page.detail, page.created_at, page.archived, latest.latest_event_id FROM latest LEFT JOIN page ON TRUE ORDER BY page.id DESC NULLS LAST".query_as<ActivityRow>()?
+    .Some(rows)
+}

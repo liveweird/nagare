@@ -1,0 +1,180 @@
+namespace nagare_api
+
+@derive(std.Json)
+pub struct LaneLayout { pub lanes: Vec<str>, pub revision: str }
+
+@derive(sql.Row)
+priv struct LaneLayoutRow { saved_json: str, active_json: str, revision: i64 }
+
+@derive(std.Json)
+priv struct ReorderLaneRequest {
+    lane: str,
+    @std.Json(rename: "beforeLane") before_lane: Option<str>,
+    @std.Json(rename: "expectedRevision") expected_revision: str,
+}
+
+@derive(std.Json)
+priv struct MergeLanesRequest {
+    source: str,
+    target: str,
+    @std.Json(rename: "expectedRevision") expected_revision: str,
+}
+
+@derive(std.Json)
+priv struct SplitLaneRequest {
+    source: str,
+    lane: str,
+    @std.Json(rename: "cardIds") card_ids: Vec<str>,
+    @std.Json(rename: "expectedRevision") expected_revision: str,
+}
+
+priv enum LaneAction { Reorder(str, Option<str>), Merge(str, str), Split(str, str, Vec<i64>) }
+priv enum LaneResult { Updated(LaneLayout), MissingProject, Stale, InvalidLane, InvalidSelection }
+priv struct LaneEvent { lanes: Vec<str>, kind: str, detail: str }
+
+priv fn layout_query(project: str) -> sql.Query {
+    sql"SELECT p.lane_order::text AS saved_json, COALESCE((SELECT jsonb_agg(active.lane ORDER BY lower(active.lane), active.lane) FROM (SELECT DISTINCT c.lane FROM cards AS c WHERE c.project_id = p.id AND c.archived_at IS NULL) AS active), '[]'::jsonb)::text AS active_json, GREATEST(COALESCE((SELECT MAX(e.id) FROM card_events AS e JOIN cards AS c ON c.id = e.card_id WHERE c.project_id = p.id), 0), COALESCE((SELECT MAX(e.id) FROM card_events AS e WHERE e.project_id = p.id), 0)) AS revision FROM projects AS p WHERE p.slug = $project"
+}
+
+priv fn decode_lanes(value: str) -> Vec<str> {
+    try { std.json.decode<Vec<str>>(value)? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn has_lane(lanes: Vec<str>, name: str) -> bool {
+    for lane in lanes {
+        if lane == name { return true }
+    }
+    false
+}
+
+priv fn ordered_lanes(row: LaneLayoutRow) -> Vec<str> {
+    let active = decode_lanes(row.active_json)
+    let order: Vec<str> = []
+    for lane in decode_lanes(row.saved_json) {
+        if has_lane(active, lane) && !has_lane(order, lane) { order.push(lane.clone()) }
+    }
+    for lane in active {
+        if !has_lane(order, lane) { order.push(lane.clone()) }
+    }
+    order
+}
+
+pub fn lane_layout_for(project: str) -> Option<LaneLayout> needs { sql.Db } fails { sql.Error } {
+    let .Some(row) = layout_query(project).query_opt<LaneLayoutRow>()? else { return .None }
+    .Some(LaneLayout { lanes: ordered_lanes(row), revision: "${row.revision}" })
+}
+
+pub fn list_lanes_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The token cannot access this project") }
+    let .Some(layout) = lane_layout_for(project)? else { return not_found("No such project") }
+    http.Response.json(200, layout)
+}
+
+pub fn reorder_lanes_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The token cannot access this project") }
+    let .Some(body) = json_body<ReorderLaneRequest>(req) else { return bad_request("The body must contain lane and expectedRevision") }
+    let .Some(lane) = clean_single_line(body.lane, 80) else { return bad_request("The lane is invalid") }
+    let before: Option<str> = match body.before_lane {
+        .Some(text) => .Some(clean_single_line(text, 80) ?? return bad_request("The destination lane is invalid")),
+        .None => .None,
+    }
+    run_lane_action(project, principal.actor, body.expected_revision, .Reorder(lane, before))?
+}
+
+pub fn merge_lanes_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The token cannot access this project") }
+    let .Some(body) = json_body<MergeLanesRequest>(req) else { return bad_request("The body must contain source, target, and expectedRevision") }
+    let .Some(source) = clean_single_line(body.source, 80) else { return bad_request("The source lane is invalid") }
+    let .Some(target) = clean_single_line(body.target, 80) else { return bad_request("The target lane is invalid") }
+    if source == target { return bad_request("Choose two different lanes") }
+    run_lane_action(project, principal.actor, body.expected_revision, .Merge(source, target))?
+}
+
+pub fn split_lane_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The token cannot access this project") }
+    let .Some(body) = json_body<SplitLaneRequest>(req) else { return bad_request("The body must contain source, lane, cardIds, and expectedRevision") }
+    let .Some(source) = clean_single_line(body.source, 80) else { return bad_request("The source lane is invalid") }
+    let .Some(lane) = clean_single_line(body.lane, 80) else { return bad_request("The new lane is invalid") }
+    if body.card_ids.len() == 0 { return bad_request("Choose at least one card to move") }
+    let ids: Vec<i64> = []
+    for value in body.card_ids {
+        let .Some(id) = positive_decimal_id(value) else { return bad_request("A selected card id is invalid") }
+        ids.push(id)
+    }
+    run_lane_action(project, principal.actor, body.expected_revision, .Split(source, lane, ids))?
+}
+
+priv fn run_lane_action(project: str, actor: Actor, expected: str, action: LaneAction) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let revision: i64 = if expected == "0" { 0 } else { positive_decimal_id(expected) ?? return bad_request("The project revision is invalid") }
+    match change_lanes(project, actor, revision, action)? {
+        .Updated(layout) => http.Response.json(200, layout),
+        .MissingProject => not_found("No such project"),
+        .Stale => conflict("stale-lanes", "The project changed. Reload its lanes and try again."),
+        .InvalidLane => conflict("invalid-lane-placement", "The lanes no longer match the requested operation."),
+        .InvalidSelection => conflict("invalid-lane-selection", "Choose distinct active cards from the source lane."),
+    }
+}
+
+priv fn change_lanes(project: str, actor: Actor, revision: i64, action: LaneAction) -> LaneResult needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> LaneResult {
+        let .Some(pid) = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")? else { return .MissingProject }
+        let current = tx.query_one<LaneLayoutRow>(layout_query(project))?
+        if current.revision != revision { return .Stale }
+        let ordered = ordered_lanes(current)
+        let event = match action {
+            .Reorder(lane, before) => {
+                if !has_lane(ordered, lane) { return .InvalidLane }
+                match before {
+                    .Some(anchor) => {
+                        if anchor == lane || !has_lane(ordered, anchor) { return .InvalidLane }
+                    },
+                    .None => {},
+                }
+                let lanes: Vec<str> = []
+                for existing in ordered {
+                    if existing == lane { continue }
+                    if before == .Some(existing.clone()) { lanes.push(lane.clone()) }
+                    lanes.push(existing.clone())
+                }
+                if before is .None { lanes.push(lane.clone()) }
+                if lanes == ordered { return .Updated(LaneLayout { lanes, revision: "${revision}" }) }
+                LaneEvent { lanes, kind: "lane_reordered", detail: lane.clone() }
+            },
+            .Merge(source, target) => {
+                if !has_lane(ordered, source) || !has_lane(ordered, target) { return .InvalidLane }
+                let _ = tx.exec(sql"UPDATE cards SET lane = $target, version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND lane = $source AND archived_at IS NULL")?
+                let lanes: Vec<str> = []
+                for existing in ordered {
+                    if existing != source { lanes.push(existing.clone()) }
+                }
+                LaneEvent { lanes, kind: "lanes_merged", detail: "${source} → ${target}" }
+            },
+            .Split(source, lane, ids) => {
+                if !has_lane(ordered, source) || has_lane(ordered, lane) { return .InvalidLane }
+                let ids_json = std.json.encode(ids)
+                let selected: i64 = tx.scalar<i64>(sql"SELECT COUNT(*) FROM cards WHERE project_id = $pid AND lane = $source AND archived_at IS NULL AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST($ids_json AS jsonb)))")?
+                if selected != ids.len().to_i64() { return .InvalidSelection }
+                let total: i64 = tx.scalar<i64>(sql"SELECT COUNT(*) FROM cards WHERE project_id = $pid AND lane = $source AND archived_at IS NULL")?
+                let _ = tx.exec(sql"UPDATE cards SET lane = $lane, version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND lane = $source AND archived_at IS NULL AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST($ids_json AS jsonb)))")?
+                let lanes: Vec<str> = []
+                for existing in ordered {
+                    if existing != source || total > selected { lanes.push(existing.clone()) }
+                    if existing == source { lanes.push(lane.clone()) }
+                }
+                let unit = if selected == 1 { "card" } else { "cards" }
+                LaneEvent { lanes, kind: "lane_split", detail: "${source} → ${lane} (${selected} ${unit})" }
+            },
+        }
+        let saved = std.json.encode(event.lanes)
+        let _ = tx.exec(sql"UPDATE projects SET lane_order = CAST($saved AS jsonb) WHERE id = $pid")?
+        let by = actor_name(actor)
+        let kind = event.kind
+        let detail = event.detail
+        let new_revision: i64 = tx.scalar<i64>(sql"INSERT INTO card_events (project_id, kind, actor, detail) VALUES ($pid, $kind, $by, $detail) RETURNING id")?
+        .Updated(LaneLayout { lanes: event.lanes, revision: "${new_revision}" })
+    })?
+}

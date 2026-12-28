@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.1.0
+  version: 0.2.0
   description: Board and handoff operations shared by the browser and the MCP adapter.
 security:
   - bearer: []
@@ -20,6 +20,17 @@ paths:
                 required: [status]
                 properties:
                   status: { const: ok }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/session:
+    get:
+      operationId: getSession
+      description: Returns the caller's role and, for an agent, its project scope.
+      responses:
+        '200':
+          description: The authenticated caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects:
     get:
@@ -51,6 +62,69 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/agent-tokens:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listAgentTokens
+      description: Requires the owner credential. Includes revoked tokens and returns metadata only.
+      responses:
+        '200':
+          description: Agent token metadata for the project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens]
+                properties:
+                  tokens:
+                    type: array
+                    items: { $ref: '#/components/schemas/AgentToken' }
+        default: { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createAgentToken
+      description: Requires the owner credential. Each call creates a new token scoped to this project. Save the secret from the response because it cannot be retrieved again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label: { $ref: '#/components/schemas/AgentTokenLabel' }
+      responses:
+        '201':
+          description: The new token and its metadata. This response is the only time the secret is available.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credential, token]
+                properties:
+                  credential: { $ref: '#/components/schemas/AgentToken' }
+                  token: { type: string, pattern: '^nagare_agent_[0-9a-f]{64}$' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/agent-tokens/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/AgentTokenId' }
+    post:
+      operationId: revokeAgentToken
+      description: Requires the owner credential. Revokes the token for subsequent authentication. Repeating the request preserves the original revocation time.
+      responses:
+        '200':
+          description: Metadata for the revoked token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentToken' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/events:
     get:
@@ -91,6 +165,116 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Board' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/overview:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: getProjectOverview
+      description: Summarizes the active board. Recent cards were updated in the past 24 hours.
+      responses:
+        '200':
+          description: The project counts and latest visible activity cursor.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectOverview' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/activity:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listActivity
+      description: Returns project card changes newest first. Use after to poll for changes and before to page back through those results.
+      parameters:
+        - name: after
+          in: query
+          schema: { $ref: '#/components/schemas/EventCursor' }
+        - name: before
+          in: query
+          schema: { $ref: '#/components/schemas/EventCursor' }
+        - $ref: '#/components/parameters/BrowseLimit'
+      responses:
+        '200':
+          description: One page of changes and the newest visible event ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectActivity' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/lanes:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listLanes
+      responses:
+        '200': { $ref: '#/components/responses/LaneLayout' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/lanes/reorder:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: reorderLanes
+      description: Moves a lane before another active lane, or to the end of the board's lane order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lane, expectedRevision]
+              properties:
+                lane: { $ref: '#/components/schemas/Lane' }
+                beforeLane: { $ref: '#/components/schemas/Lane' }
+                expectedRevision: { $ref: '#/components/schemas/BoardRevision' }
+      responses:
+        '200': { $ref: '#/components/responses/LaneLayout' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/lanes/merge:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: mergeLanes
+      description: Moves all active cards from the source lane into the target lane, preserving their statuses and ranks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, target, expectedRevision]
+              properties:
+                source: { $ref: '#/components/schemas/Lane' }
+                target: { $ref: '#/components/schemas/Lane' }
+                expectedRevision: { $ref: '#/components/schemas/BoardRevision' }
+      responses:
+        '200': { $ref: '#/components/responses/LaneLayout' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/lanes/split:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: splitLane
+      description: Moves the selected active cards into a new lane, next to the source lane. Their statuses and ranks are preserved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, lane, cardIds, expectedRevision]
+              properties:
+                source: { $ref: '#/components/schemas/Lane' }
+                lane: { $ref: '#/components/schemas/Lane' }
+                cardIds:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: { $ref: '#/components/schemas/CardId' }
+                expectedRevision: { $ref: '#/components/schemas/BoardRevision' }
+      responses:
+        '200': { $ref: '#/components/responses/LaneLayout' }
+        '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/archive:
     parameters:
@@ -164,6 +348,33 @@ paths:
   /api/v1/projects/{project}/cards:
     parameters:
       - $ref: '#/components/parameters/Project'
+    get:
+      operationId: searchCards
+      description: Searches active cards for literal text in titles, descriptions, lanes, and tags. Exact filters refine the case-insensitive text match.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/Status' }
+        - name: lane
+          in: query
+          schema: { $ref: '#/components/schemas/Lane' }
+        - name: tag
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 40 }
+        - name: before
+          in: query
+          schema: { $ref: '#/components/schemas/EventCursor' }
+        - $ref: '#/components/parameters/BrowseLimit'
+      responses:
+        '200':
+          description: Active cards ordered by decreasing card ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardSearchPage' }
+        default: { $ref: '#/components/responses/Problem' }
     post:
       operationId: createCard
       description: Creates a new card at the end of New. Omitted descriptions and tags are empty.
@@ -186,21 +397,38 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Card' }
         default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    get:
+      operationId: getCard
+      description: Reads one card. The owner can also read archived cards.
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/details:
     parameters:
       - $ref: '#/components/parameters/Project'
       - $ref: '#/components/parameters/Card'
     post:
       operationId: updateCardDetails
-      description: Replaces the description and tags on a card in an accessible project. Preserves its workflow position, status age, and attention history.
+      description: Updates the supplied fields on an active card. The rank, status age, and attention history are preserved.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [description, tags, expectedVersion]
+              required: [expectedVersion]
+              anyOf:
+                - required: [title]
+                - required: [lane]
+                - required: [description]
+                - required: [tags]
               properties:
+                title: { $ref: '#/components/schemas/Title' }
+                lane: { $ref: '#/components/schemas/Lane' }
                 description: { $ref: '#/components/schemas/Description' }
                 tags: { $ref: '#/components/schemas/Tags' }
                 expectedVersion: { $ref: '#/components/schemas/Version' }
@@ -226,7 +454,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: restoreCard
-      description: Requires the owner credential. Restores an archived card to its saved rank, shifting other active Done cards if needed.
+      description: Requires the owner credential. Restores an archived card to its saved rank in its original status, shifting other active cards in that status as needed.
       requestBody: { $ref: '#/components/requestBodies/VersionedCardChange' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
@@ -238,7 +466,10 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: moveCard
-      description: Moves a card before the given card in the destination status, or to the end of that status. An agent can start a Ready card. The owner can move or reorder any card.
+      description: >-
+        Moves a card before the given card in the destination status, or to the end of that status.
+        Only the owner can change a New card’s status or move a card into Accepted from another status.
+        A blocking feedback request reserves status changes to the owner until it is resolved.
       requestBody:
         required: true
         content:
@@ -249,9 +480,111 @@ paths:
               properties:
                 status: { $ref: '#/components/schemas/Status' }
                 expectedVersion: { $ref: '#/components/schemas/Version' }
+                expectedStatus:
+                  $ref: '#/components/schemas/Status'
+                  description: Require the card to still be in this status before moving it.
                 beforeCardId: { $ref: '#/components/schemas/CardId' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/reorder:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: reorderCard
+      description: Places an active card before another card in its current status, or at the end of that status. Available to the owner and scoped agents.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                beforeCardId: { $ref: '#/components/schemas/CardId' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/merge:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: mergeCards
+      description: Combines the supplied source into the active destination card. The source is archived with its existing history. Resolve any open source attention before merging.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, sourceCardId, sourceExpectedVersion]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                sourceCardId: { $ref: '#/components/schemas/CardId' }
+                sourceExpectedVersion: { $ref: '#/components/schemas/Version' }
+                description: { $ref: '#/components/schemas/Description' }
+                tags: { $ref: '#/components/schemas/Tags' }
+      responses:
+        '200':
+          description: The updated destination and the archived source.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [card, source]
+                properties:
+                  card: { $ref: '#/components/schemas/Card' }
+                  source: { $ref: '#/components/schemas/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/split:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: splitCard
+      description: Creates smaller cards in New. The original keeps its history and workflow position and can retain or replace its description.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, cards]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                remainingDescription: { $ref: '#/components/schemas/Description' }
+                cards:
+                  type: array
+                  minItems: 1
+                  maxItems: 9
+                  items:
+                    type: object
+                    required: [title]
+                    properties:
+                      title: { $ref: '#/components/schemas/Title' }
+                      lane: { $ref: '#/components/schemas/Lane' }
+                      description: { $ref: '#/components/schemas/Description' }
+                      tags: { $ref: '#/components/schemas/Tags' }
+      responses:
+        '201':
+          description: The original card and its New children.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [card, children]
+                properties:
+                  card: { $ref: '#/components/schemas/Card' }
+                  children:
+                    type: array
+                    items: { $ref: '#/components/schemas/Card' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/comments:
@@ -360,6 +693,10 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/CardId' }
+    BrowseLimit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
   requestBodies:
     VersionedCardChange:
       required: true
@@ -376,6 +713,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Card' }
+    LaneLayout:
+      description: Active lanes in their saved order and a revision for changes to that order.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/LaneLayout' }
     Problem:
       description: Request rejected. A conflict indicates the card or requested placement changed, or the operation is invalid for its current state.
       content:
@@ -392,9 +734,139 @@ components:
       properties:
         slug: { $ref: '#/components/schemas/ProjectSlug' }
         name: { type: string, minLength: 1, maxLength: 100 }
+    Session:
+      type: object
+      required: [actor, project]
+      properties:
+        actor: { enum: [owner, agent] }
+        project:
+          anyOf:
+            - $ref: '#/components/schemas/ProjectSlug'
+            - type: 'null'
+    AgentTokenId:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      maxLength: 19
+    AgentTokenLabel:
+      type: string
+      minLength: 1
+      maxLength: 80
+      description: A single-line label. Surrounding whitespace is trimmed.
+    AgentToken:
+      type: object
+      additionalProperties: false
+      required: [id, project, label, createdAt, revokedAt]
+      properties:
+        id: { $ref: '#/components/schemas/AgentTokenId' }
+        project: { $ref: '#/components/schemas/ProjectSlug' }
+        label: { $ref: '#/components/schemas/AgentTokenLabel' }
+        createdAt: { type: string, format: date-time }
+        revokedAt: { type: ['string', 'null'], format: date-time }
     CardId:
       type: string
       minLength: 1
+    EventCursor:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      maxLength: 19
+    BoardRevision:
+      type: string
+      pattern: '^(0|[1-9][0-9]*)$'
+      maxLength: 19
+    LaneLayout:
+      type: object
+      required: [lanes, revision]
+      properties:
+        lanes:
+          type: array
+          items: { $ref: '#/components/schemas/Lane' }
+        revision: { $ref: '#/components/schemas/BoardRevision' }
+    ProjectOverview:
+      type: object
+      required: [totalCards, byStatus, lanes, attentionCount, blockedCount, recentCount, activityCursor]
+      properties:
+        totalCards: { type: integer, minimum: 0 }
+        byStatus:
+          type: array
+          items:
+            type: object
+            required: [status, count]
+            properties:
+              status: { $ref: '#/components/schemas/Status' }
+              count: { type: integer, minimum: 0 }
+        lanes:
+          type: array
+          items:
+            type: object
+            required: [name, count]
+            properties:
+              name: { $ref: '#/components/schemas/Lane' }
+              count: { type: integer, minimum: 0 }
+        attentionCount: { type: integer, minimum: 0 }
+        blockedCount: { type: integer, minimum: 0 }
+        recentCount: { type: integer, minimum: 0 }
+        activityCursor:
+          anyOf:
+            - $ref: '#/components/schemas/EventCursor'
+            - type: 'null'
+    CardSearchPage:
+      type: object
+      required: [cards, nextBefore]
+      properties:
+        cards:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, title, lane, status, rank, version, needsAttention, blocked, commentCount, updatedAt]
+            properties:
+              id: { $ref: '#/components/schemas/CardId' }
+              title: { $ref: '#/components/schemas/Title' }
+              lane: { $ref: '#/components/schemas/Lane' }
+              status: { $ref: '#/components/schemas/Status' }
+              rank: { type: integer }
+              version: { $ref: '#/components/schemas/Version' }
+              needsAttention: { type: boolean }
+              blocked: { type: boolean }
+              commentCount: { type: integer, minimum: 0 }
+              updatedAt: { type: string, format: date-time }
+        nextBefore:
+          anyOf:
+            - $ref: '#/components/schemas/EventCursor'
+            - type: 'null'
+    ProjectActivity:
+      type: object
+      required: [events, nextBefore, latestEventId]
+      properties:
+        events:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, cardId, title, kind, actor, detail, createdAt, archived]
+            properties:
+              id: { $ref: '#/components/schemas/EventCursor' }
+              cardId:
+                anyOf:
+                  - $ref: '#/components/schemas/CardId'
+                  - type: 'null'
+              title:
+                anyOf:
+                  - $ref: '#/components/schemas/Title'
+                  - type: 'null'
+              kind: { type: string }
+              actor: { enum: [owner, agent] }
+              detail: { type: string, maxLength: 200 }
+              createdAt: { type: string, format: date-time }
+              archived: { type: boolean }
+        nextBefore:
+          anyOf:
+            - $ref: '#/components/schemas/EventCursor'
+            - type: 'null'
+        latestEventId:
+          anyOf:
+            - $ref: '#/components/schemas/EventCursor'
+            - type: 'null'
     Title:
       type: string
       minLength: 1
@@ -511,6 +983,10 @@ components:
         cards:
           type: array
           items: { $ref: '#/components/schemas/Card' }
+        lanes:
+          description: The active board's lane order.
+          type: array
+          items: { $ref: '#/components/schemas/Lane' }
     Card:
       type: object
       required: [id, title, lane, description, tags, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt]
@@ -533,7 +1009,7 @@ components:
           format: date-time
           description: When the card was last changed.
         archivedAt:
-          description: When an owner archived the card, or null for an active card.
+          description: When the card was archived or absorbed by a merge, or null for an active card.
           anyOf:
             - type: string
               format: date-time

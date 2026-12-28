@@ -1,26 +1,47 @@
 namespace nagare_api
 
 @derive(Copy, Eq, Show)
-pub enum Op { Healthz, ListProjects, CreateProject, GetBoard, GetArchive, PreviewMarkdown, ConfirmMarkdown, CreateCard, UpdateDetails, ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, RequestAttention, ResolveAttention }
+pub enum Op {
+    Healthz, GetSession, ListProjects, CreateProject, ListAgentTokens, CreateAgentToken, RevokeAgentToken,
+    GetBoard, GetArchive, GetOverview, GetActivity, ListLanes, ReorderLanes, MergeLanes, SplitLane,
+    PreviewMarkdown, ConfirmMarkdown, CreateCard, SearchCards, ReadCard, UpdateDetails,
+    ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, ReorderCard, MergeCards, SplitCard,
+    RequestAttention, ResolveAttention,
+}
 
 pub struct RouteSpec { pub op: Op, pub method: http.Method, pub path: str }
 
 pub fn route_table() -> Vec<RouteSpec> {
     [
         RouteSpec { op: .Healthz, method: .Get, path: "/healthz" },
+        RouteSpec { op: .GetSession, method: .Get, path: "/api/v1/session" },
         RouteSpec { op: .ListProjects, method: .Get, path: "/api/v1/projects" },
         RouteSpec { op: .CreateProject, method: .Post, path: "/api/v1/projects" },
+        RouteSpec { op: .ListAgentTokens, method: .Get, path: "/api/v1/projects/{project}/agent-tokens" },
+        RouteSpec { op: .CreateAgentToken, method: .Post, path: "/api/v1/projects/{project}/agent-tokens" },
+        RouteSpec { op: .RevokeAgentToken, method: .Post, path: "/api/v1/projects/{project}/agent-tokens/{id}/revoke" },
         RouteSpec { op: .GetBoard, method: .Get, path: "/api/v1/projects/{project}/board" },
+        RouteSpec { op: .GetOverview, method: .Get, path: "/api/v1/projects/{project}/overview" },
+        RouteSpec { op: .GetActivity, method: .Get, path: "/api/v1/projects/{project}/activity" },
+        RouteSpec { op: .ListLanes, method: .Get, path: "/api/v1/projects/{project}/lanes" },
+        RouteSpec { op: .ReorderLanes, method: .Post, path: "/api/v1/projects/{project}/lanes/reorder" },
+        RouteSpec { op: .MergeLanes, method: .Post, path: "/api/v1/projects/{project}/lanes/merge" },
+        RouteSpec { op: .SplitLane, method: .Post, path: "/api/v1/projects/{project}/lanes/split" },
         RouteSpec { op: .GetArchive, method: .Get, path: "/api/v1/projects/{project}/archive" },
         RouteSpec { op: .PreviewMarkdown, method: .Post, path: "/api/v1/projects/{project}/imports/markdown/preview" },
         RouteSpec { op: .ConfirmMarkdown, method: .Post, path: "/api/v1/projects/{project}/imports/markdown" },
         RouteSpec { op: .CreateCard, method: .Post, path: "/api/v1/projects/{project}/cards" },
+        RouteSpec { op: .SearchCards, method: .Get, path: "/api/v1/projects/{project}/cards" },
+        RouteSpec { op: .ReadCard, method: .Get, path: "/api/v1/projects/{project}/cards/{id}" },
         RouteSpec { op: .UpdateDetails, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/details" },
         RouteSpec { op: .ListComments, method: .Get, path: "/api/v1/projects/{project}/cards/{id}/comments" },
         RouteSpec { op: .AddComment, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/comments" },
         RouteSpec { op: .ArchiveCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/archive" },
         RouteSpec { op: .RestoreCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/restore" },
         RouteSpec { op: .MoveCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/move" },
+        RouteSpec { op: .ReorderCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/reorder" },
+        RouteSpec { op: .MergeCards, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/merge" },
+        RouteSpec { op: .SplitCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/split" },
         RouteSpec { op: .RequestAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention" },
         RouteSpec { op: .ResolveAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention/resolve" },
     ]

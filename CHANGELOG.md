@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 (2026-12-28)
+
+### Added
+
+- Create and revoke project-scoped agent tokens from the board. Use separate tokens for agents working on different projects.
+- Rename, move, reorder, merge, and split cards. Reorder lanes, combine them, or split selected cards into a new lane.
+- Browse project overviews, search cards, and see recent changes from the board and MCP.
+- Choose System, Light, or Dark appearance and keep the preference across reloads.
+
+### Changed
+
+- Agents can move accepted work between workflow statuses through MCP. The owner accepts new ideas and resolves feedback requests.
+- The Codex CLI setup uses `codex --no-daemon` so each terminal can supply its own project token.
+
+### Upgrading from 0.1.0
+
+Back up the database, then run `make up` from the new checkout. Nagare applies forward migrations for project tokens and lane order on the existing PostgreSQL volume. Reconnect MCP clients to discover the new tools.
+
 ## 0.1.0 (2026-12-28)
 
 ### Added

@@ -1,0 +1,21 @@
+namespace nagare_api
+
+test "merge defaults preserve destination text and identify the source" {
+    assert merged_description("Destination notes", "Source card", "Source notes") ==
+        .Some("Destination notes\n\n## Source card\n\nSource notes")
+    assert merged_description("", "Source card", "") == .Some("## Source card")
+}
+
+test "merge defaults refuse an oversized combined description" {
+    let destination = std.text.repeat("x", 3980)
+    assert merged_description(destination, "Source card", "Source notes") is .None
+}
+
+test "merge default tags are an ordered union with the card limit" {
+    assert union_tags(["destination", "shared"], ["shared", "source"]) ==
+        .Some(["destination", "shared", "source"])
+    assert union_tags(
+        ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"],
+        ["eleven"],
+    ) is .None
+}

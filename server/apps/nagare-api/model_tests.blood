@@ -1,11 +1,20 @@
 namespace nagare_api
 
-test "the owner controls workflow and an agent can only start ready work" {
+test "the owner accepts new cards and agents can move accepted work" {
     assert may_move(.Owner, "new", "accepted")
     assert may_move(.Owner, "done", "ready")
+    assert may_move(.Agent, "new", "new")
+    assert may_move(.Agent, "accepted", "ready")
     assert may_move(.Agent, "ready", "in_progress")
+    assert may_move(.Agent, "in_progress", "on_hold")
+    assert may_move(.Agent, "on_hold", "in_progress")
+    assert may_move(.Agent, "in_progress", "releasing")
+    assert may_move(.Agent, "in_progress", "done")
+    assert may_move(.Agent, "done", "ready")
     assert !may_move(.Agent, "new", "accepted")
-    assert !may_move(.Agent, "in_progress", "done")
+    assert !may_move(.Agent, "new", "ready")
+    assert !may_move(.Agent, "ready", "accepted")
+    assert !may_move(.Agent, "ready", "unknown")
     assert !may_move(.Owner, "new", "unknown")
 }
 
@@ -14,4 +23,12 @@ test "only active done cards without open attention can be archived" {
     assert archive_eligibility("done", true, false) == .AttentionOpen
     assert archive_eligibility("ready", false, false) == .NotDone
     assert archive_eligibility("done", false, true) == .AlreadyArchived
+}
+
+test "minted agent credentials have one strict external form" {
+    let good = "nagare_agent_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert minted_token_digest(good) is .Some(_)
+    assert minted_token_digest("nagare_agent_0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef") is .None
+    assert minted_token_digest("other_prefix_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") is .None
+    assert minted_token_digest("nagare_agent_0123456789abcdef") is .None
 }
