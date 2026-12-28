@@ -1,0 +1,250 @@
+namespace nagare_api
+
+@derive(Eq, std.Json)
+pub struct ImportCandidate { pub line: u64, pub title: str, pub lane: str }
+
+@derive(Eq, std.Json)
+pub struct ImportSkipped { pub line: u64, pub reason: str }
+
+@derive(std.Json)
+pub struct ImportPreviewResponse { pub candidates: Vec<ImportCandidate>, pub skipped: Vec<ImportSkipped> }
+
+pub struct ParsedImport { pub candidates: Vec<ImportCandidate>, pub skipped: Vec<ImportSkipped> }
+
+@derive(Copy, Eq, Show)
+pub enum ImportParseError { SourceTooLarge, InvalidSource, TooManyLines, TooManyCandidates }
+
+pub fn import_source_error(source: str) -> Option<ImportParseError> {
+    if source.len() > 16_384 { return .Some(.SourceTooLarge) }
+    for c in source.chars() {
+        let permitted = c == '\n' || c == '\r' || c == '\t'
+        if (c < ' ' && !permitted) || c == '\u{7f}' { return .Some(.InvalidSource) }
+    }
+    .None
+}
+
+pub fn parse_markdown_import(source: str) -> Result<ParsedImport, ImportParseError> {
+    let .None = import_source_error(source) else { return .Err(import_source_error(source) ?? .InvalidSource) }
+    let normalized_crlf = std.text.replace(source, "\r\n", "\n")
+    let normalized = std.text.replace(normalized_crlf, "\r", "\n")
+    if std.text.starts_with(normalized, "\u{feff}") { normalized = text_from(normalized, 3) }
+    let lines = std.text.lines(normalized)
+    if lines.len() > 500 { return .Err(.TooManyLines) }
+
+    let candidates: Vec<ImportCandidate> = []
+    let skipped: Vec<ImportSkipped> = []
+    let lane: Option<str> = .Some("General")
+    let fence_marker: u8 = 0
+    let fence_length: u64 = 0
+
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let number = i + 1
+        let trimmed = std.text.trim(line).clone()
+        if trimmed.len() == 0 { continue }
+        let indent = leading_spaces(line)
+
+        if fence_marker != 0 {
+            if fence_delimiter(line, fence_marker, fence_length) {
+                fence_marker = 0
+                fence_length = 0
+            } else if bullet_start(std.text.trim_start(line)) is .Some {
+                skipped.push(ImportSkipped { line: number, reason: "code-block" })
+            }
+            continue
+        }
+
+        let opening = opening_fence(line)
+        if opening.0 != 0 {
+            fence_marker = opening.0
+            fence_length = opening.1
+            continue
+        }
+
+        let heading = heading_text(line)
+        match heading {
+            .Some(text) => {
+                let .Some(cleaned) = clean_single_line(text, 80) else {
+                    lane = .None
+                    skipped.push(ImportSkipped { line: number, reason: "invalid-lane" })
+                    continue
+                }
+                lane = .Some(cleaned)
+                continue
+            },
+            .None => {},
+        }
+        if looks_like_heading(line) {
+            lane = .None
+            skipped.push(ImportSkipped { line: number, reason: "invalid-lane" })
+            continue
+        }
+
+        if indent >= 4 || (line.len() > 0 && std.text.byte(line, 0) == 9) {
+            skipped.push(ImportSkipped { line: number, reason: "code-block" })
+            continue
+        }
+        if thematic_break(trimmed) {
+            skipped.push(ImportSkipped { line: number, reason: "not-a-task" })
+            continue
+        }
+
+        let .Some(start) = bullet_start(line) else {
+            skipped.push(ImportSkipped { line: number, reason: "not-a-task" })
+            continue
+        }
+        let content = std.text.trim(text_from(line, start)).clone()
+        let checkbox_mark: Option<u8> = if content.len() >= 3 && std.text.byte(content, 0) == 91 && std.text.byte(content, 2) == 93 {
+            let mark = std.text.byte(content, 1)
+            let after_ok = content.len() == 3 || std.text.byte(content, 3) == 32 || std.text.byte(content, 3) == 9
+            let linkish = content.len() > 3 && (std.text.byte(content, 3) == 40 || std.text.byte(content, 3) == 91)
+            if !linkish && (mark == 32 || mark == 120 || mark == 88 || after_ok) { .Some(mark) } else { .None }
+        } else { .None }
+        let incomplete_checkbox = content.len() == 2 && std.text.byte(content, 0) == 91 &&
+            (std.text.byte(content, 1) == 32 || std.text.byte(content, 1) == 120 || std.text.byte(content, 1) == 88)
+        let title_text: Option<str> = match checkbox_mark {
+            .Some(mark) => {
+                let after_ok = content.len() == 3 || std.text.byte(content, 3) == 32 || std.text.byte(content, 3) == 9
+                if !after_ok || (mark != 32 && mark != 120 && mark != 88) {
+                    skipped.push(ImportSkipped { line: number, reason: "malformed-checkbox" })
+                    .None
+                } else if mark == 120 || mark == 88 {
+                    skipped.push(ImportSkipped { line: number, reason: "completed" })
+                    .None
+                } else {
+                    .Some(std.text.trim(text_from(content, 3)).clone())
+                }
+            },
+            .None if incomplete_checkbox => {
+                skipped.push(ImportSkipped { line: number, reason: "malformed-checkbox" })
+                .None
+            },
+            .None => .Some(content),
+        }
+        let .Some(raw_title) = title_text else { continue }
+        let .Some(title) = clean_single_line(raw_title, 200) else {
+            skipped.push(ImportSkipped { line: number, reason: "invalid-title" })
+            continue
+        }
+        let .Some(current_lane) = lane.clone() else {
+            skipped.push(ImportSkipped { line: number, reason: "invalid-lane" })
+            continue
+        }
+        let duplicate = false
+        for candidate in candidates {
+            if candidate.title == title && candidate.lane == current_lane { duplicate = true }
+        }
+        if duplicate {
+            skipped.push(ImportSkipped { line: number, reason: "duplicate-source" })
+            continue
+        }
+        candidates.push(ImportCandidate { line: number, title, lane: current_lane })
+        if candidates.len() > 50 { return .Err(.TooManyCandidates) }
+    }
+    .Ok(ParsedImport { candidates, skipped })
+}
+
+priv fn text_from(text: str, from: u64) -> str {
+    let .Some(view) = std.text.get_view(text, from, text.len()) else { return "" }
+    view.clone()
+}
+
+priv fn leading_spaces(text: str) -> u64 {
+    let count = 0
+    while count < text.len() && std.text.byte(text, count) == 32 { count = count + 1 }
+    count
+}
+
+/// Returns the byte after an unordered-list marker and its required following whitespace.
+priv fn bullet_start(text: str) -> Option<u64> {
+    let at = leading_spaces(text)
+    if at > 3 || at + 1 >= text.len() { return .None }
+    let marker = std.text.byte(text, at)
+    if marker != 45 && marker != 42 && marker != 43 { return .None }
+    let space = std.text.byte(text, at + 1)
+    if space != 32 && space != 9 { return .None }
+    .Some(at + 2)
+}
+
+priv fn opening_fence(text: str) -> (u8, u64) {
+    let at = leading_spaces(text)
+    if at > 3 || at + 2 >= text.len() { return (0, 0) }
+    let marker = std.text.byte(text, at)
+    if marker != 96 && marker != 126 { return (0, 0) }
+    let count: u64 = 0
+    while at + count < text.len() && std.text.byte(text, at + count) == marker { count = count + 1 }
+    if count >= 3 { (marker, count) } else { (0, 0) }
+}
+
+priv fn fence_delimiter(text: str, marker: u8, minimum: u64) -> bool {
+    let at = leading_spaces(text)
+    if at > 3 || at + 2 >= text.len() { return false }
+    let count = 0
+    while at + count < text.len() && std.text.byte(text, at + count) == marker { count = count + 1 }
+    if count < minimum { return false }
+    std.text.trim(text_from(text, at + count)).len() == 0
+}
+
+priv fn heading_text(text: str) -> Option<str> {
+    let at = leading_spaces(text)
+    if at > 3 || at >= text.len() || std.text.byte(text, at) != 35 { return .None }
+    let hashes = 0
+    while at + hashes < text.len() && std.text.byte(text, at + hashes) == 35 { hashes = hashes + 1 }
+    if hashes == 0 || hashes > 6 { return .None }
+    if at + hashes < text.len() {
+        let space = std.text.byte(text, at + hashes)
+        if space != 32 && space != 9 { return .None }
+    }
+    .Some(trim_heading_close(std.text.trim(text_from(text, at + hashes)).clone()))
+}
+
+priv fn trim_heading_close(text: str) -> str {
+    let end = text.len()
+    let hashes: u64 = 0
+    while hashes < end && std.text.byte(text, end - hashes - 1) == 35 { hashes = hashes + 1 }
+    if hashes == 0 { return text.clone() }
+    if hashes == end { return "" }
+    let before = end - hashes
+    let preceding = std.text.byte(text, before - 1)
+    if preceding != 32 && preceding != 9 { return text.clone() }
+    let .Some(view) = std.text.get_view(text, 0, before - 1) else { return text.clone() }
+    std.text.trim_end(view.clone()).clone()
+}
+
+priv fn looks_like_heading(text: str) -> bool {
+    let at = leading_spaces(text)
+    if at > 3 || at >= text.len() || std.text.byte(text, at) != 35 { return false }
+    let hashes: u64 = 0
+    while at + hashes < text.len() && std.text.byte(text, at + hashes) == 35 { hashes = hashes + 1 }
+    if at + hashes == text.len() { return true }
+    let following = std.text.byte(text, at + hashes)
+    following == 32 || following == 9
+}
+
+priv fn thematic_break(text: str) -> bool {
+    if text.len() == 0 { return false }
+    let marker = std.text.byte(text, 0)
+    if marker != 45 && marker != 42 && marker != 95 { return false }
+    let marks: u64 = 0
+    for i in 0..text.len() {
+        let byte = std.text.byte(text, i)
+        if byte == marker { marks = marks + 1 } else if byte != 32 && byte != 9 { return false }
+    }
+    marks >= 3
+}
+
+pub fn merge_skips(left: Vec<ImportSkipped>, right: Vec<ImportSkipped>) -> Vec<ImportSkipped> {
+    let merged: Vec<ImportSkipped> = []
+    let a = 0
+    let b = 0
+    while a < left.len() || b < right.len() {
+        if b >= right.len() || (a < left.len() && left[a].line <= right[b].line) {
+            merged.push(ImportSkipped { line: left[a].line, reason: left[a].reason.clone() })
+            a = a + 1
+        } else {
+            merged.push(ImportSkipped { line: right[b].line, reason: right[b].reason.clone() })
+            b = b + 1
+        }
+    }
+    merged
+}

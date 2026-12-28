@@ -5,7 +5,8 @@ import { createMcpExpressApp } from "@modelcontextprotocol/express";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { localhostAllowedOrigins } from "@modelcontextprotocol/server";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { BackendClient } from "./backend.js";
+import { BackendClient, BackendError } from "./backend.js";
+import { BoardEventHub, type BoardInvalidation } from "./events.js";
 import { createNagareMcpHandler } from "./mcp.js";
 
 export interface EdgeConfig {
@@ -24,8 +25,13 @@ export function createApp(config: EdgeConfig) {
     allowedHosts: ["localhost", "127.0.0.1", "::1"],
     allowedOrigins: localhostAllowedOrigins(),
   });
-  const backend = new BackendClient(config.apiOrigin, "", fetchImpl);
-  const mcpHandler = createNagareMcpHandler(config.apiOrigin, config.agentToken, fetchImpl);
+  const eventHub = new BoardEventHub(async (authorization, signal) => {
+    const result = await new BackendClient(config.apiOrigin, authorization, fetchImpl).listProjects(signal);
+    return new Set(result.projects.map(project => project.slug));
+  });
+  const publish = (invalidation: BoardInvalidation) => eventHub.publish(invalidation);
+  const backend = new BackendClient(config.apiOrigin, "", fetchImpl, publish);
+  const mcpHandler = createNagareMcpHandler(config.apiOrigin, config.agentToken, fetchImpl, publish);
   const nodeMcpHandler = toNodeHandler(mcpHandler);
 
   app.use((_request, response, next) => {
@@ -63,6 +69,30 @@ export function createApp(config: EdgeConfig) {
 
   app.all("/mcp", requireAgentToken(config.agentToken), (request, response) => {
     void nodeMcpHandler(request, response, request.body);
+  });
+
+  app.head("/api/v1/events", (_request, response) => {
+    response.setHeader("Allow", "GET");
+    response.sendStatus(405);
+  });
+
+  app.get("/api/v1/events", async (request, response) => {
+    try {
+      await eventHub.subscribe(request.header("authorization") ?? "", response);
+    } catch (error) {
+      if (response.destroyed || response.writableEnded) return;
+      if (error instanceof BackendError) {
+        if (error.status === 401) response.setHeader("WWW-Authenticate", "Bearer");
+        response.status(error.status).type("application/problem+json").json(error.body);
+        return;
+      }
+      response.status(502).type("application/problem+json").json({
+        type: "about:blank",
+        title: "Bad Gateway",
+        status: 502,
+        detail: error instanceof Error ? error.message : "The Nagare API could not be reached",
+      });
+    }
   });
 
   app.use("/api/v1", async (request, response) => {
@@ -106,7 +136,14 @@ export function createApp(config: EdgeConfig) {
     });
   });
 
-  return { app, close: () => mcpHandler.close() };
+  let closePromise: Promise<void> | undefined;
+  return {
+    app,
+    close: () => closePromise ??= (async () => {
+      eventHub.close();
+      await mcpHandler.close();
+    })(),
+  };
 }
 
 function requireAgentToken(expectedToken: string) {

@@ -9,6 +9,11 @@ pub struct Principal {
     pub project: Option<str>,
 }
 
+pub struct CardDetails {
+    pub description: str,
+    pub tags: Vec<str>,
+}
+
 @derive(std.Json)
 pub struct ProjectResponse { pub slug: str, pub name: str }
 
@@ -27,9 +32,13 @@ pub struct CardResponse {
     pub id: str,
     pub title: str,
     pub lane: str,
+    pub description: str,
+    pub tags: Vec<str>,
     pub status: str,
     pub rank: i64,
     pub version: i64,
+    @std.Json(rename: "commentCount") pub comment_count: i64,
+    @std.Json(rename: "archivedAt") pub archived_at: Option<str>,
     @std.Json(rename: "statusSince") pub status_since: str,
     @std.Json(rename: "updatedAt") pub updated_at: str,
     pub attention: Option<AttentionResponse>,
@@ -39,6 +48,23 @@ pub struct CardResponse {
 @derive(std.Json)
 pub struct BoardResponse { pub cards: Vec<CardResponse> }
 
+@derive(std.Json)
+pub struct CommentResponse {
+    pub id: str,
+    pub body: str,
+    pub author: str,
+    @std.Json(rename: "createdAt") pub created_at: str,
+}
+
+@derive(std.Json)
+pub struct CommentListResponse {
+    pub comments: Vec<CommentResponse>,
+    @std.Json(rename: "nextBefore") pub next_before: Option<str>,
+}
+
+@derive(std.Json)
+pub struct CommentChangeResponse { pub comment: CommentResponse, pub card: CardResponse }
+
 @derive(sql.Row)
 pub struct ProjectRow { pub id: i64, pub slug: str, pub name: str }
 
@@ -47,9 +73,13 @@ pub struct CardRow {
     pub id: i64,
     pub title: str,
     pub lane: str,
+    pub description: str,
+    pub tags_json: str,
     pub status: str,
     pub rank: i64,
     pub version: i64,
+    pub comment_count: i64,
+    pub archived_at: Option<str>,
     pub status_since: str,
     pub updated_at: str,
     pub question: Option<str>,
@@ -58,11 +88,24 @@ pub struct CardRow {
     pub last_answer: Option<str>,
 }
 
+@derive(sql.Row)
+pub struct CommentRow {
+    pub id: i64,
+    pub body: str,
+    pub author: str,
+    pub created_at: str,
+}
+
 pub fn actor_name(actor: Actor) -> str {
     match actor { .Owner => "owner", .Agent => "agent" }
 }
 
-pub fn card_response(row: CardRow) -> CardResponse {
+pub fn card_response(row: CardRow) -> Option<CardResponse> {
+    let tags: Vec<str> = try { std.json.decode<Vec<str>>(row.tags_json)? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let .Some(stored_tags) = clean_tags(tags) else { return .None }
+    if stored_tags != tags { return .None }
     let attention: Option<AttentionResponse> = match row.question {
         .Some(question) => .Some(AttentionResponse {
             question: question.clone(), blocking: row.blocking ?? false,
@@ -70,11 +113,18 @@ pub fn card_response(row: CardRow) -> CardResponse {
         }),
         .None => .None,
     }
-    CardResponse {
-        id: "${row.id}", title: row.title.clone(), lane: row.lane.clone(), status: row.status.clone(),
-        rank: row.rank, version: row.version, status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
+    .Some(CardResponse {
+        id: "${row.id}", title: row.title.clone(), lane: row.lane.clone(),
+        description: row.description.clone(), tags,
+        status: row.status.clone(),
+        rank: row.rank, version: row.version, comment_count: row.comment_count, archived_at: row.archived_at.clone(),
+        status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
         last_answer: row.last_answer.clone(),
-    }
+    })
+}
+
+pub fn comment_response(row: CommentRow) -> CommentResponse {
+    CommentResponse { id: "${row.id}", body: row.body.clone(), author: row.author.clone(), created_at: row.created_at.clone() }
 }
 
 pub fn valid_status(status: str) -> bool {
@@ -87,4 +137,14 @@ pub fn may_move(actor: Actor, from: str, to: str) -> bool {
         .Owner => valid_status(to),
         .Agent => from == "ready" && to == "in_progress",
     }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ArchiveEligibility { Eligible, AlreadyArchived, NotDone, AttentionOpen }
+
+priv fn archive_eligibility(status: str, has_open_attention: bool, is_archived: bool) -> ArchiveEligibility {
+    if is_archived { return .AlreadyArchived }
+    if status != "done" { return .NotDone }
+    if has_open_attention { return .AttentionOpen }
+    .Eligible
 }

@@ -2,7 +2,13 @@
 namespace nagare_api
 
 pub fn migrations() -> Vec<sql.Migration> {
-    [sql.Migration { version: 1, name: "initial_board", up: INITIAL_BOARD }]
+    [
+        sql.Migration { version: 1, name: "initial_board", up: INITIAL_BOARD },
+        sql.Migration { version: 2, name: "card_details", up: CARD_DETAILS },
+        sql.Migration { version: 3, name: "card_comments", up: CARD_COMMENTS },
+        sql.Migration { version: 4, name: "card_archive", up: CARD_ARCHIVE },
+        sql.Migration { version: 5, name: "markdown_imports", up: MARKDOWN_IMPORTS },
+    ]
 }
 
 priv const INITIAL_BOARD: str = r#"
@@ -49,4 +55,42 @@ CREATE TABLE card_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX card_events_timeline ON card_events(card_id, id);
+"#
+
+priv const CARD_DETAILS: str = r#"
+ALTER TABLE cards ADD COLUMN description TEXT NOT NULL DEFAULT '';
+ALTER TABLE cards ADD COLUMN tags JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE cards ADD CONSTRAINT cards_tags_array CHECK (jsonb_typeof(tags) = 'array');
+"#
+
+priv const CARD_COMMENTS: str = r#"
+CREATE TABLE card_comments (
+    id BIGSERIAL PRIMARY KEY,
+    card_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
+    author VARCHAR(10) NOT NULL CHECK (author IN ('owner', 'agent')),
+    request_id VARCHAR(80) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (card_id, author, request_id)
+);
+CREATE INDEX card_comments_timeline ON card_comments(card_id, id);
+"#
+
+priv const CARD_ARCHIVE: str = r#"
+ALTER TABLE cards ADD COLUMN archived_at TIMESTAMPTZ;
+CREATE INDEX cards_active_board_order ON cards(project_id, status, rank, id) WHERE archived_at IS NULL;
+CREATE INDEX cards_archive_listing ON cards(project_id, archived_at DESC, id DESC) WHERE archived_at IS NOT NULL;
+"#
+
+priv const MARKDOWN_IMPORTS: str = r#"
+CREATE TABLE markdown_imports (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    request_id VARCHAR(80) NOT NULL,
+    source_sha256 BYTEA NOT NULL,
+    candidates JSONB NOT NULL CHECK (jsonb_typeof(candidates) = 'array'),
+    card_ids JSONB NOT NULL CHECK (jsonb_typeof(card_ids) = 'array'),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (project_id, request_id)
+);
 "#

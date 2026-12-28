@@ -52,6 +52,34 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Project' }
         default: { $ref: '#/components/responses/Problem' }
+  /api/v1/events:
+    get:
+      operationId: streamBoardChanges
+      summary: Watch for changes to accessible projects and boards.
+      description: |
+        This gateway stream uses the same bearer credential as the board API.
+        Each connection begins with a `ready` event with an empty JSON object.
+        A `board` event carries `{"project":"project-slug"}` after a committed
+        card change in an accessible project. A `projects` event carries an
+        empty JSON object when the caller's visible project list changes.
+        Notifications can be coalesced. Read the current project list and board
+        snapshots after connecting or reconnecting. The stream does not replay
+        missed events.
+      responses:
+        '200':
+          description: A stream of Server-Sent Events. Comment lines can be used as heartbeats.
+          content:
+            text/event-stream:
+              schema: { type: string }
+              example: |
+                event: ready
+                data: {}
+
+                event: board
+                data: {"project":"nagare"}
+
+        '401': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/board:
     parameters:
       - $ref: '#/components/parameters/Project'
@@ -59,23 +87,86 @@ paths:
       operationId: getBoard
       responses:
         '200':
-          description: Project cards. Rank is meaningful within each status across lanes.
+          description: Active project cards. Rank is meaningful within each status across lanes.
           content:
             application/json:
-              schema:
-                type: object
-                required: [cards]
-                properties:
-                  cards:
-                    type: array
-                    items: { $ref: '#/components/schemas/Card' }
+              schema: { $ref: '#/components/schemas/Board' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/archive:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listArchivedCards
+      description: Requires the owner credential. Returns archived project cards in descending archival order.
+      responses:
+        '200':
+          description: Archived cards with their saved workflow position and history metadata.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Board' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/imports/markdown/preview:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: previewMarkdownImport
+      description: Requires the owner credential. Parses a Markdown checklist or bullet backlog and reports the candidate cards and skipped lines without creating any cards.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: { $ref: '#/components/schemas/MarkdownSource' }
+      responses:
+        '200':
+          description: The candidates in source order and skipped lines with their reasons.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarkdownPreview' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/imports/markdown:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: importMarkdownBacklog
+      description: Requires the owner credential. Creates all reviewed cards in New if the current preview still matches. Retrying the identical request returns the IDs from the original import.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, expectedCandidates, requestId]
+              properties:
+                source: { $ref: '#/components/schemas/MarkdownSource' }
+                expectedCandidates:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: { $ref: '#/components/schemas/MarkdownCandidate' }
+                requestId: { $ref: '#/components/schemas/RequestId' }
+      responses:
+        '200':
+          description: The stored receipt for an identical committed import.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarkdownReceipt' }
+        '201':
+          description: A receipt with the created card IDs in source order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarkdownReceipt' }
+        '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards:
     parameters:
       - $ref: '#/components/parameters/Project'
     post:
       operationId: createCard
-      description: Creates a new card at the end of New.
+      description: Creates a new card at the end of New. Omitted descriptions and tags are empty.
       requestBody:
         required: true
         content:
@@ -86,12 +177,60 @@ paths:
               properties:
                 title: { $ref: '#/components/schemas/Title' }
                 lane: { $ref: '#/components/schemas/Lane' }
+                description: { $ref: '#/components/schemas/Description' }
+                tags: { $ref: '#/components/schemas/Tags' }
       responses:
         '201':
           description: Card created.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Card' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/details:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: updateCardDetails
+      description: Replaces the description and tags on a card in an accessible project. Preserves its workflow position, status age, and attention history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [description, tags, expectedVersion]
+              properties:
+                description: { $ref: '#/components/schemas/Description' }
+                tags: { $ref: '#/components/schemas/Tags' }
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: archiveCard
+      description: Requires the owner credential. Archives a Done card without an open attention request. Preserves its saved rank and status age.
+      requestBody: { $ref: '#/components/requestBodies/VersionedCardChange' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: restoreCard
+      description: Requires the owner credential. Restores an archived card to its saved rank, shifting other active Done cards if needed.
+      requestBody: { $ref: '#/components/requestBodies/VersionedCardChange' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/move:
     parameters:
@@ -113,6 +252,53 @@ paths:
                 beforeCardId: { $ref: '#/components/schemas/CardId' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/comments:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    get:
+      operationId: listCardComments
+      description: Returns up to 50 comments from an accessible card, ordered by decreasing comment ID.
+      parameters:
+        - name: before
+          in: query
+          description: Return only comments with IDs lower than this cursor.
+          schema: { $ref: '#/components/schemas/CommentId' }
+      responses:
+        '200':
+          description: The latest or requested page of comments.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommentPage' }
+        default: { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: addCardComment
+      description: Adds an ordinary comment to an active card. The card's version, workflow position, and attention request are preserved. A retry of an existing comment is still accepted after archival.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body, requestId]
+              properties:
+                body: { $ref: '#/components/schemas/Message' }
+                requestId:
+                  $ref: '#/components/schemas/RequestId'
+                  description: Reuse the same ID when retrying the same comment on this card as the same author.
+      responses:
+        '200':
+          description: The original comment for a repeated request with the same normalized body, and the current card.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommentResult' }
+        '201':
+          description: The new comment and the updated card.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommentResult' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/attention:
@@ -174,6 +360,16 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/CardId' }
+  requestBodies:
+    VersionedCardChange:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [expectedVersion]
+            properties:
+              expectedVersion: { $ref: '#/components/schemas/Version' }
   responses:
     Card:
       description: Updated card.
@@ -208,10 +404,93 @@ components:
       minLength: 1
       maxLength: 80
       default: General
+    Description:
+      type: string
+      maxLength: 4000
+      description: Plain text that can span multiple lines. Surrounding whitespace is trimmed. An empty string clears the description.
+    Tags:
+      type: array
+      maxItems: 10
+      uniqueItems: true
+      description: Ordered, single-line labels. Each label is trimmed. Repeated labels after trimming are rejected.
+      items: { type: string, minLength: 1, maxLength: 40 }
     Message:
       type: string
       minLength: 1
       maxLength: 4000
+    RequestId:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{1,80}$'
+    MarkdownSource:
+      type: string
+      maxLength: 16384
+      description: Markdown text, limited to 16,384 UTF-8 bytes, 500 lines, and 50 distinct valid source candidates.
+    MarkdownCandidate:
+      type: object
+      required: [line, title, lane]
+      properties:
+        line: { type: integer, minimum: 1, maximum: 500 }
+        title: { $ref: '#/components/schemas/Title' }
+        lane: { $ref: '#/components/schemas/Lane' }
+    MarkdownPreview:
+      type: object
+      required: [candidates, skipped]
+      properties:
+        candidates:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MarkdownCandidate' }
+        skipped:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            required: [line, reason]
+            properties:
+              line: { type: integer, minimum: 1, maximum: 500 }
+              reason: { enum: [completed, code-block, not-a-task, invalid-title, invalid-lane, malformed-checkbox, duplicate-source, already-active] }
+    MarkdownReceipt:
+      type: object
+      required: [requestId, cardIds]
+      properties:
+        requestId: { $ref: '#/components/schemas/RequestId' }
+        cardIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/CardId' }
+    CommentId:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      maxLength: 19
+    Comment:
+      type: object
+      required: [id, body, author, createdAt]
+      properties:
+        id: { $ref: '#/components/schemas/CommentId' }
+        body: { $ref: '#/components/schemas/Message' }
+        author: { enum: [owner, agent] }
+        createdAt: { type: string, format: date-time }
+    CommentPage:
+      type: object
+      required: [comments, nextBefore]
+      properties:
+        comments:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/Comment' }
+        nextBefore:
+          description: The cursor for the next older page, or null when this is the oldest page.
+          anyOf:
+            - $ref: '#/components/schemas/CommentId'
+            - type: 'null'
+    CommentResult:
+      type: object
+      required: [comment, card]
+      properties:
+        comment: { $ref: '#/components/schemas/Comment' }
+        card: { $ref: '#/components/schemas/Card' }
     Version:
       type: integer
       minimum: 1
@@ -225,13 +504,23 @@ components:
         question: { $ref: '#/components/schemas/Message' }
         blocking: { type: boolean }
         requestedBy: { enum: [owner, agent] }
+    Board:
+      type: object
+      required: [cards]
+      properties:
+        cards:
+          type: array
+          items: { $ref: '#/components/schemas/Card' }
     Card:
       type: object
-      required: [id, title, lane, status, rank, version, statusSince, updatedAt, attention]
+      required: [id, title, lane, description, tags, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt]
       properties:
         id: { $ref: '#/components/schemas/CardId' }
         title: { $ref: '#/components/schemas/Title' }
         lane: { $ref: '#/components/schemas/Lane' }
+        description: { $ref: '#/components/schemas/Description' }
+        tags: { $ref: '#/components/schemas/Tags' }
+        commentCount: { type: integer, minimum: 0 }
         status: { $ref: '#/components/schemas/Status' }
         rank: { type: integer }
         version: { $ref: '#/components/schemas/Version' }
@@ -243,6 +532,12 @@ components:
           type: string
           format: date-time
           description: When the card was last changed.
+        archivedAt:
+          description: When an owner archived the card, or null for an active card.
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
         attention:
           anyOf:
             - $ref: '#/components/schemas/Attention'

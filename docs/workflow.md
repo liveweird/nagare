@@ -4,16 +4,36 @@ Nagare tracks work across projects without depending on an active agent session.
 
 The pilot statuses are New, Accepted, Ready, In Progress, On Hold, Releasing, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts. The first handoff lets an agent register work in New and pick up a Ready card. The owner can move and reorder cards.
 
+## Card details
+
+Owners and agents can set descriptions and tags on cards in projects they can access. Descriptions are plain text. Tags are ordered labels. A details edit uses the current card version and preserves its rank, status age, and attention history.
+
 ## Attention and activity
 
 An attention request records a question or issue and can mark the card as blocked. It appears on the card's current column and in Needs you. The owner resolves it by recording an answer, which remains available for the next agent. The pilot allows one open request per card.
 
-Show a labeled indication for an open question, an explicit blocker, and a recent change. A status age measures elapsed time since the last status transition. Reordering or answering a question does not restart status age. Active agent work time would require session instrumentation. Ordinary comments should count separately from actionable attention requests when comments are added.
+Show a labeled indication for an open question, an explicit blocker, and a recent change. A status age measures elapsed time since the last status transition. Reordering or answering a question does not restart status age. Active agent work time would require session instrumentation.
+
+## Comments
+
+Owners and agents can add plain-text comments to cards in accessible projects. Each comment records the author role and time. Comments are counted separately from attention requests and do not enter Needs you. Adding a comment records recent activity and leaves the card version and status age intact.
+
+## Archive
+
+The owner can archive a Done card once its attention request is resolved. Archived cards are read-only and appear in the project's archive. Their details, comments, and prior answer remain available. Restoring a card returns it to its saved Done rank and shifts other active cards when that position is occupied.
+
+## Markdown import
+
+The owner can paste a Markdown backlog and preview what will become cards. Unordered bullets and unchecked tasks become New cards. Headings set the lane, with General as the default. The preview identifies completed tasks, non-task lines, and duplicates without adding cards. An active card with the same title and lane blocks a duplicate, even if it is Done. Archived cards do not block import.
+
+Confirming adds the reviewed cards together in source order. If another board change affects the candidate list, review a fresh preview before confirming again. A retry of the same confirmed request returns its original receipt.
 
 ## Live board
 
-The pilot uses refreshes to see changes. Add live streaming after the handoff is proven. The browser only needs change notifications, so try Server-Sent Events through the gateway. Keep writes on the existing HTTP and MCP tools. Publish only committed, authorized project changes. On reconnect, refetch the board to recover any missed changes and reconcile updates by card ID and version. Keep selection, lane collapse, and scroll position stable when cards move.
+The browser opens one authenticated Server-Sent Events stream through the gateway. The gateway checks project access with the Blood service and sends change notifications after Blood confirms a write. Browser and agent writes use the existing HTTP and MCP interfaces. The browser fetches current data from the JSON API when a notification arrives.
+
+The browser reloads accessible boards on reconnect and when the page becomes visible. While the tab is visible, it also reconciles every 30 seconds to recover changes whose notifications were missed. Board snapshots reconcile by card ID and version. A fresh snapshot can change a sibling card's rank without incrementing its version. The board keeps its selection, collapsed lanes, and scroll container during updates.
 
 ## Before broad rollout
 
-Prove the handoff in two real agent clients. Pilot the board with one existing backlog. Add ordinary comments, card descriptions and tags, archival, and a previewable Markdown import. Check the dense board in a laptop window and at browser zoom with realistic titles, multiple lanes, and the details panel open.
+Prove the handoff in two real agent clients. Pilot the board with one existing backlog. Check the dense board in a laptop window and at browser zoom with realistic titles, multiple lanes, and the details panel open.

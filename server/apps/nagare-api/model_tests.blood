@@ -8,3 +8,10 @@ test "the owner controls workflow and an agent can only start ready work" {
     assert !may_move(.Agent, "in_progress", "done")
     assert !may_move(.Owner, "new", "unknown")
 }
+
+test "only active done cards without open attention can be archived" {
+    assert archive_eligibility("done", false, false) == .Eligible
+    assert archive_eligibility("done", true, false) == .AttentionOpen
+    assert archive_eligibility("ready", false, false) == .NotDone
+    assert archive_eligibility("done", false, true) == .AlreadyArchived
+}

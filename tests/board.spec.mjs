@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { connectMcp } from "./mcp-client.mjs";
 
 const origin = "http://127.0.0.1:8080";
 const project = process.env.NAGARE_AGENT_PROJECT;
@@ -7,37 +8,58 @@ const agent = process.env.NAGARE_AGENT_TOKEN;
 const title = "Check laptop handoff from an agent";
 const question = "Can the release use the existing configuration?";
 const answer = "Yes, use the existing configuration.";
+const cardsUrl = `${origin}/api/v1/projects/${project}/cards`;
+const ownerHeaders = { Authorization: "Bearer " + owner };
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-test("the board picks up a new agent question and the owner answers it", async ({ page, request }) => {
+async function openOwnerBoard(page) {
+    const connected = page.waitForResponse((response) => response.url() === origin + "/api/v1/events" && response.ok());
     const shell = await page.goto(origin);
     expect(shell.headers()["x-frame-options"]).toBe("DENY");
     await page.getByLabel("Owner token").fill(owner);
     await page.getByRole("button", { name: "Open Nagare" }).click();
+    await connected;
+}
 
+async function openInbox(page) {
     const navigation = page.getByRole("navigation", { name: "Nagare navigation" });
     await navigation.getByRole("button", { name: /Needs you/ }).click();
     await expect(page.getByRole("heading", { name: "Needs you" })).toBeVisible();
+}
 
-    const cardUrl = origin + "/api/v1/projects/" + project + "/cards";
-    const headers = { Authorization: "Bearer " + agent };
-    const created = await request.post(cardUrl, { headers, data: { title, lane: "Quality" } });
-    expect(created.status()).toBe(201);
-    const card = await created.json();
-    const requested = await request.post(cardUrl + "/" + card.id + "/attention", {
-        headers,
-        data: { question, blocking: true, expectedVersion: card.version },
+test("an MCP question and its browser answer reach both open tabs live", async ({ page, context }) => {
+    const observer = await context.newPage();
+    await Promise.all([openOwnerBoard(page), openOwnerBoard(observer)]);
+    await Promise.all([openInbox(page), openInbox(observer)]);
+
+    const rpc = await connectMcp(origin, agent);
+    const created = await rpc({
+        id: 2,
+        method: "tools/call",
+        params: { name: "create_card", arguments: { project, title, lane: "Quality" } },
     });
-    expect(requested.status()).toBe(200);
+    expect(created.isError).not.toBe(true);
+    const card = created.structuredContent;
+    const requested = await rpc({
+        id: 3,
+        method: "tools/call",
+        params: { name: "request_attention", arguments: { project, cardId: card.id, question, blocking: true, expectedVersion: card.version } },
+    });
+    expect(requested.isError).not.toBe(true);
 
-    await expect(page.getByText(question, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await Promise.all([
+        expect(page.getByText(question, { exact: true })).toBeVisible({ timeout: 4_000 }),
+        expect(observer.getByText(question, { exact: true })).toBeVisible({ timeout: 4_000 }),
+    ]);
     await page.getByRole("button", { name: title, exact: true }).click();
     const details = page.getByRole("complementary", { name: "Card details: " + title });
     await expect(details.getByText(question)).toBeVisible();
     await details.getByLabel("Your answer").fill(answer);
     await details.getByRole("button", { name: "Answer and resolve" }).click();
     await expect(details.getByText(answer)).toBeVisible();
+    await expect(observer.getByText(question, { exact: true })).toHaveCount(0, { timeout: 4_000 });
+    await observer.close();
     await details.getByRole("button", { name: "Close card details" }).click();
 
     const board = page.getByRole("region", { name: /Kanban board/ });
@@ -61,4 +83,230 @@ test("the board picks up a new agent question and the owner answers it", async (
         const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
         expect(fits, "the page should fit at width " + width).toBe(true);
     }
+});
+
+test("reconnection recovers a missed move without resetting the open board", async ({ page, request }) => {
+    async function createCard(title, lane) {
+        const response = await request.post(cardsUrl, { headers: ownerHeaders, data: { title, lane } });
+        expect(response.status()).toBe(201);
+        return response.json();
+    }
+
+    const lane = "Crowded review lane";
+    const selected = await createCard("Keep this card selected through a reconnect", lane);
+    await createCard("Keep this lane collapsed through a reconnect", "Release follow-up lane");
+    for (let index = 1; index <= 18; index += 1) {
+        await createCard(`Review rollout notes for integration scenario ${index} before the owner handoff`, lane);
+    }
+    const moved = await createCard("Reorder this card while a browser is disconnected", lane);
+
+    const resume = Promise.withResolvers();
+    let attempts = 0;
+    await page.route("**/api/v1/events", async (route) => {
+        attempts += 1;
+        if (attempts === 1) {
+            await route.fulfill({ contentType: "text/event-stream", body: "event: ready\ndata: {}\n\n" });
+        } else {
+            await resume.promise;
+            await route.continue();
+        }
+    });
+
+    try {
+        await openOwnerBoard(page);
+        await expect.poll(() => attempts).toBeGreaterThan(1);
+        await page.getByRole("button", { name: project, exact: true }).click();
+        const board = page.getByRole("region", { name: `${project} Kanban board` });
+        const collapsedLane = board.getByRole("button", { name: /^Release follow-up lane/ });
+        await collapsedLane.click();
+        await expect(collapsedLane).toHaveAttribute("aria-expanded", "false");
+        await board.getByRole("button", { name: "Open " + selected.title, exact: true }).click();
+        const details = page.getByRole("complementary", { name: "Card details: " + selected.title });
+        await expect(details).toBeVisible();
+        const scroll = await board.evaluate((element) => { element.scrollTop = 160; return element.scrollTop; });
+        expect(scroll).toBeGreaterThan(0);
+
+        const response = await request.post(`${cardsUrl}/${moved.id}/move`, {
+            headers: ownerHeaders, data: { status: "ready", expectedVersion: moved.version },
+        });
+        expect(response.ok()).toBe(true);
+        const ready = board.getByRole("group", { name: /^Crowded review lane.* Ready$/ });
+        const destinationCard = ready.getByRole("button", { name: "Open " + moved.title, exact: true });
+        await expect(destinationCard).toHaveCount(0);
+
+        resume.resolve();
+        await expect(destinationCard).toHaveCount(1, { timeout: 4_000 });
+        await expect(details).toBeVisible();
+        await expect(collapsedLane).toHaveAttribute("aria-expanded", "false");
+        expect(await board.evaluate((element) => element.scrollTop)).toBe(scroll);
+    } finally {
+        resume.resolve();
+    }
+});
+
+test("card details update live and a stale editor keeps its draft", async ({ page, context, request }) => {
+    const title = "Edit card details across two tabs";
+    const created = await request.post(cardsUrl, {
+        headers: ownerHeaders,
+        data: { title, lane: "Quality", description: "Original context", tags: ["pilot"] },
+    });
+    expect(created.status()).toBe(201);
+    const card = await created.json();
+    const observer = await context.newPage();
+
+    async function openDetails(tab) {
+        await openOwnerBoard(tab);
+        await tab.getByRole("button", { name: project, exact: true }).click();
+        await tab.getByRole("button", { name: "Open " + title, exact: true }).click();
+        const panel = tab.getByRole("complementary", { name: "Card details: " + title });
+        await expect(panel.getByText("Original context", { exact: true })).toBeVisible();
+        await panel.getByRole("button", { name: "Edit details" }).click();
+        return panel;
+    }
+
+    const [first, second] = await Promise.all([openDetails(page), openDetails(observer)]);
+    const firstDraft = first.getByLabel("Description", { exact: true });
+    await firstDraft.fill("Draft from the first tab");
+    await page.setViewportSize({ width: 390, height: 800 });
+    expect(await first.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+
+    await second.getByLabel("Description", { exact: true }).fill("Context saved from the second tab");
+    await second.getByRole("button", { name: "Save details" }).click();
+    await expect(second.getByText("Context saved from the second tab", { exact: true })).toBeVisible();
+    await expect(first.getByRole("alert").getByText("This card changed while you were editing.")).toBeVisible({ timeout: 4_000 });
+    await expect(firstDraft).toHaveValue("Draft from the first tab");
+
+    const stale = page.waitForResponse((response) => response.url().endsWith(`/cards/${card.id}/details`) && response.request().method() === "POST");
+    await first.getByRole("button", { name: "Save details" }).click();
+    expect((await stale).status()).toBe(409);
+    await expect(firstDraft).toHaveValue("Draft from the first tab");
+    await first.getByRole("button", { name: "Reload latest" }).click();
+    await expect(firstDraft).toHaveValue("Context saved from the second tab");
+
+    await firstDraft.fill("Reviewed context after reloading");
+    await first.getByLabel("Tags, one per line").fill("pilot\nreviewed");
+    await first.getByRole("button", { name: "Save details" }).click();
+    await expect(first.getByText("Reviewed context after reloading", { exact: true })).toBeVisible();
+    await expect(second.getByText("Reviewed context after reloading", { exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(second.getByText("reviewed", { exact: true })).toBeVisible();
+    await observer.close();
+});
+
+test("an ordinary comment appears in an open draft without creating attention", async ({ page, context, request }) => {
+    const title = "Discuss a card while its details are open";
+    const message = "I checked the **release notes**.\nThe board can proceed.";
+    const created = await request.post(cardsUrl, {
+        headers: ownerHeaders,
+        data: { title, lane: "Quality", description: "Context before discussion" },
+    });
+    expect(created.status()).toBe(201);
+    const card = await created.json();
+    const observer = await context.newPage();
+
+    async function openDetails(tab) {
+        await openOwnerBoard(tab);
+        await tab.getByRole("button", { name: project, exact: true }).click();
+        await tab.getByRole("button", { name: "Open " + title, exact: true }).click();
+        return tab.getByRole("complementary", { name: "Card details: " + title });
+    }
+
+    const [first, second] = await Promise.all([openDetails(page), openDetails(observer)]);
+    const attention = page.getByRole("navigation", { name: "Nagare navigation" }).getByRole("button", { name: /^Needs you/ });
+    const attentionLabel = await attention.getAttribute("aria-label");
+    await first.getByRole("button", { name: "Edit details" }).click();
+    const draft = first.getByLabel("Description", { exact: true });
+    await draft.fill("Keep this draft when ordinary discussion arrives");
+
+    await second.getByLabel("Comment", { exact: true }).fill(message);
+    await second.getByRole("button", { name: "Add comment", exact: true }).click();
+    await expect(second.getByText(/I checked the \*\*release notes\*\*/)).toBeVisible();
+    await expect(first.getByText(/I checked the \*\*release notes\*\*/)).toBeVisible({ timeout: 4_000 });
+    await expect(first.getByText("Version " + card.version, { exact: true })).toBeVisible();
+    await expect(draft).toHaveValue("Keep this draft when ordinary discussion arrives");
+    await expect(first.getByText("This card changed while you were editing.")).toHaveCount(0);
+    await expect(attention).toHaveAttribute("aria-label", attentionLabel);
+
+    await first.getByRole("button", { name: "Save details" }).click();
+    await expect(first.getByText("Keep this draft when ordinary discussion arrives", { exact: true })).toBeVisible();
+    await expect(second.getByText("Keep this draft when ordinary discussion arrives", { exact: true })).toBeVisible({ timeout: 4_000 });
+    await observer.close();
+});
+
+test("archiving removes a card live and restoring returns its read-only history to the board", async ({ page, context, request }) => {
+    const title = "Archive the reviewed handoff";
+    const history = "This comment belongs to the completed work.";
+    const created = await request.post(cardsUrl, {
+        headers: ownerHeaders,
+        data: { title, lane: "Quality", description: "Keep the decision history visible", tags: ["completed"] },
+    });
+    expect(created.status()).toBe(201);
+    const card = await created.json();
+    const done = await request.post(`${cardsUrl}/${card.id}/move`, {
+        headers: ownerHeaders, data: { status: "done", expectedVersion: card.version },
+    });
+    expect(done.ok()).toBe(true);
+    const comment = await request.post(`${cardsUrl}/${card.id}/comments`, {
+        headers: ownerHeaders, data: { body: history, requestId: "archive-browser-history" },
+    });
+    expect(comment.status()).toBe(201);
+    const observer = await context.newPage();
+
+    async function openDoneCard(tab) {
+        await openOwnerBoard(tab);
+        await tab.getByRole("button", { name: project, exact: true }).click();
+        const board = tab.getByRole("region", { name: `${project} Kanban board` });
+        await board.getByRole("button", { name: "Expand Done" }).click();
+        await board.getByRole("button", { name: "Open " + title, exact: true }).click();
+        return tab.getByRole("complementary", { name: "Card details: " + title });
+    }
+
+    const [activeDetails, observedDetails] = await Promise.all([openDoneCard(page), openDoneCard(observer)]);
+    await activeDetails.getByRole("button", { name: "Archive card", exact: true }).click();
+    await expect(observedDetails).toHaveCount(0, { timeout: 4_000 });
+    await expect(observer.getByRole("button", { name: "Open " + title, exact: true })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Archive", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Archived cards", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /Archive the reviewed handoff/ }).click();
+    const archivedDetails = page.getByRole("complementary", { name: "Card details: " + title });
+    await expect(archivedDetails.getByText("Keep the decision history visible", { exact: true })).toBeVisible();
+    await expect(archivedDetails.getByText(history, { exact: true })).toBeVisible();
+    for (const action of ["Edit details", "Move card", "Request attention", "Add comment"]) {
+        await expect(archivedDetails.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+    }
+    await archivedDetails.getByRole("button", { name: "Restore card", exact: true }).click();
+    await expect(observer.getByRole("button", { name: "Open " + title, exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(archivedDetails).toHaveCount(0);
+    await observer.close();
+});
+
+test("Markdown preview is read-only and confirmation updates another live board", async ({ page, context }) => {
+    const observer = await context.newPage();
+    await Promise.all([openOwnerBoard(page), openOwnerBoard(observer)]);
+    for (const tab of [page, observer]) await tab.getByRole("button", { name: project, exact: true }).click();
+
+    const first = "Explain the Markdown preview";
+    const second = "Link the pilot checklist";
+    const source = `# Documentation\n- [ ] ${first}\n- [x] Publish old help`;
+    await page.getByRole("button", { name: "Import Markdown", exact: true }).click();
+    const markdown = page.getByLabel("Markdown backlog", { exact: true });
+    await markdown.fill(source);
+    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(page.getByText(first, { exact: true })).toBeVisible();
+    await expect(observer.getByRole("button", { name: "Open " + first, exact: true })).toHaveCount(0);
+
+    await markdown.fill(`${source}\n- ${second}`);
+    const staleConfirm = page.getByRole("button", { name: "Import 1 card", exact: true });
+    if (await staleConfirm.count()) await expect(staleConfirm).toBeDisabled();
+    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(page.getByText(second, { exact: true })).toBeVisible();
+    const confirmed = page.waitForResponse((response) => response.url().endsWith("/imports/markdown") && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Import 2 cards", exact: true }).click();
+    expect((await confirmed).status()).toBe(201);
+
+    const imported = observer.getByRole("group", { name: /^Documentation.* New$/ });
+    await expect(imported.getByRole("button", { name: "Open " + first, exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(imported.getByRole("button", { name: "Open " + second, exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(observer.getByRole("button", { name: "Open Publish old help", exact: true })).toHaveCount(0);
+    await observer.close();
 });

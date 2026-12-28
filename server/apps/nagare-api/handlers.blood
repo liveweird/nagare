@@ -7,7 +7,47 @@ priv struct HealthResponse { status: str }
 priv struct ProjectRequest { slug: str, name: str }
 
 @derive(std.Json)
-priv struct CardCreateRequest { title: str, lane: Option<str> }
+priv struct CardCreateRequest {
+    title: str,
+    lane: Option<str>,
+    description: Option<str>,
+    tags: Option<Vec<str>>,
+}
+
+@derive(std.Json)
+priv struct DetailsRequest {
+    description: str,
+    tags: Vec<str>,
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+}
+
+@derive(http.Query)
+priv struct CommentsQuery { before: Option<str> }
+
+@derive(std.Json)
+priv struct CommentRequest {
+    body: str,
+    @std.Json(rename: "requestId") request_id: str,
+}
+
+@derive(Copy, std.Json)
+priv struct ExpectedVersionRequest { @std.Json(rename: "expectedVersion") expected_version: i64 }
+
+@derive(std.Json)
+priv struct MarkdownPreviewRequest { source: str }
+
+@derive(std.Json)
+priv struct MarkdownConfirmRequest {
+    source: str,
+    @std.Json(rename: "expectedCandidates") expected_candidates: Vec<ImportCandidate>,
+    @std.Json(rename: "requestId") request_id: str,
+}
+
+@derive(std.Json)
+priv struct MarkdownConfirmResponse {
+    @std.Json(rename: "requestId") request_id: str,
+    @std.Json(rename: "cardIds") card_ids: Vec<str>,
+}
 
 @derive(std.Json)
 priv struct MoveRequest {
@@ -54,8 +94,60 @@ pub fn get_board(principal: Principal, req: http.Request) -> http.Response needs
     if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(rows) = board_cards(project)? else { return not_found("No such project") }
     let cards: Vec<CardResponse> = []
-    for row in rows { cards.push(card_response(row)) }
+    for row in rows {
+        let .Some(card) = card_response(row) else { return http.Response.status_problem(500) }
+        cards.push(card)
+    }
     http.Response.json(200, BoardResponse { cards })
+}
+
+pub fn get_archive(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can view archived cards") }
+    let project = req.param(0) ?? ""
+    let .Some(rows) = archived_cards(project)? else { return not_found("No such project") }
+    cards_json(rows)
+}
+
+pub fn preview_markdown_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can import a backlog") }
+    let project = req.param(0) ?? ""
+    let .Some(body) = json_body<MarkdownPreviewRequest>(req) else { return bad_request("The body must contain source") }
+    let parsed = match parse_markdown_import(body.source) {
+        .Ok(value) => value,
+        .Err(error) => return import_parse_error(error),
+    }
+    let .Some(preview) = preview_markdown_import(project, parsed)? else { return not_found("No such project") }
+    http.Response.json(200, ImportPreviewResponse { candidates: preview.candidates, skipped: preview.skipped })
+}
+
+pub fn confirm_markdown_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can import a backlog") }
+    let project = req.param(0) ?? ""
+    let .Some(body) = json_body<MarkdownConfirmRequest>(req) else { return bad_request("The body must contain source, expectedCandidates and requestId") }
+    if !valid_request_id(body.request_id) { return bad_request("requestId is invalid") }
+    let .None = import_source_error(body.source) else { return import_parse_error(import_source_error(body.source) ?? .InvalidSource) }
+    if body.expected_candidates.len() == 0 || body.expected_candidates.len() > 50 {
+        return bad_request("expectedCandidates must contain 1 to 50 candidates")
+    }
+    let request_id = body.request_id.clone()
+    match confirm_markdown_import(project, body.source, body.expected_candidates, body.request_id, now_ms())? {
+        .Created(card_ids) => http.Response.json(201, MarkdownConfirmResponse { request_id, card_ids }),
+        .Repeated(card_ids) => http.Response.json(200, MarkdownConfirmResponse { request_id, card_ids }),
+        .ProjectMissing => not_found("No such project"),
+        .RequestConflict => conflict("import-request-conflict", "requestId was already used for a different import"),
+        .PreviewChanged => conflict("preview-changed", "The import candidates changed since preview"),
+        .ParseError(error) => import_parse_error(error),
+        .ReceiptCorrupt => http.Response.status_problem(500),
+    }
+}
+
+priv fn import_parse_error(error: ImportParseError) -> http.Response {
+    match error {
+        .SourceTooLarge => bad_request("The Markdown source must be at most 16384 UTF-8 bytes"),
+        .InvalidSource => bad_request("The Markdown source contains an unsupported control character"),
+        .TooManyLines => bad_request("The Markdown source must contain at most 500 lines"),
+        .TooManyCandidates => bad_request("The Markdown source must contain at most 50 distinct valid candidates"),
+    }
 }
 
 pub fn create_card(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -65,9 +157,111 @@ pub fn create_card(principal: Principal, req: http.Request) -> http.Response nee
     let .Some(title) = clean_single_line(body.title, 200) else { return bad_request("The title must contain 1 to 200 characters on one line") }
     let lane_given = body.lane ?? "General"
     let .Some(lane) = clean_single_line(lane_given, 80) else { return bad_request("The lane must contain 1 to 80 characters on one line") }
-    match add_card(project, title, lane, principal.actor, now_ms())? {
-        .Added(row) => http.Response.json(201, card_response(row)),
+    let .Some(description) = clean_optional_message(body.description ?? "", 4000) else { return bad_request("The description must contain at most 4000 characters") }
+    let .Some(tags) = clean_tags(body.tags ?? []) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
+    match add_card(project, title, lane, CardDetails { description, tags }, principal.actor, now_ms())? {
+        .Added(row) => card_json(201, row),
         .ProjectMissing => not_found("No such project"),
+    }
+}
+
+pub fn update_details_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<DetailsRequest>(req) else { return bad_request("The body must contain description, tags and expectedVersion") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    let .Some(description) = clean_optional_message(body.description, 4000) else { return bad_request("The description must contain at most 4000 characters") }
+    let .Some(tags) = clean_tags(body.tags) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
+    match update_details(project, id, CardDetails { description, tags }, body.expected_version, principal.actor, now_ms())? {
+        .Changed(row) => card_json(200, row),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+    }
+}
+
+pub fn list_comments_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let query_text: str = std.bytes.to_str(req.query()) ?? return bad_request("The comments cursor is invalid")
+    let query: CommentsQuery = try { http.parse_query<CommentsQuery>(query_text)? } catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } |
+            http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } =>
+            return bad_request("The comments cursor is invalid"),
+    }
+    let before: Option<i64> = match query.before {
+        .Some(text) => {
+            let .Some(cursor) = positive_decimal_id(text) else { return bad_request("before is invalid") }
+            .Some(cursor)
+        },
+        .None => .None,
+    }
+    match comments_page(project, id, before)? {
+        .Found(rows) => {
+            let has_more = rows.len() > 50
+            let comments: Vec<CommentResponse> = []
+            for row in rows {
+                if comments.len() == 50 { break }
+                comments.push(comment_response(row))
+            }
+            let next_before: Option<str> = if has_more {
+                .Some(comments[comments.len() - 1].id.clone())
+            } else { .None }
+            http.Response.json(200, CommentListResponse { comments, next_before })
+        },
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+    }
+}
+
+pub fn archive_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can archive cards") }
+    archive_change_handler(req, true)?
+}
+
+pub fn restore_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if principal.actor != .Owner { return forbidden("Only the owner can restore cards") }
+    archive_change_handler(req, false)?
+}
+
+priv fn archive_change_handler(req: http.Request, archive: bool) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<ExpectedVersionRequest>(req) else { return bad_request("The body must contain expectedVersion") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    let outcome = if archive {
+        archive_card(project, id, body.expected_version, now_ms())?
+    } else {
+        restore_card(project, id, body.expected_version, now_ms())?
+    }
+    match outcome {
+        .Changed(row) => card_json(200, row),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+        .NotDone => conflict("card-not-done", "Only a Done card can be archived"),
+        .AttentionOpen => conflict("attention-open", "A card with an open attention request cannot be archived"),
+        .AlreadyArchived => conflict("card-already-archived", "The card is already archived"),
+        .NotArchived => conflict("card-not-archived", "The card is not archived"),
+    }
+}
+
+pub fn add_comment_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(input) = json_body<CommentRequest>(req) else { return bad_request("The body must contain body and requestId") }
+    let .Some(body) = clean_message(input.body, 4000) else { return bad_request("The comment body must contain 1 to 4000 characters") }
+    if !valid_request_id(input.request_id) { return bad_request("requestId is invalid") }
+    match add_comment(project, id, body, input.request_id, principal.actor, now_ms())? {
+        .Added(rows) => comment_change_json(201, rows),
+        .Repeated(rows) => comment_change_json(200, rows),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .RequestConflict => conflict("comment-request-conflict", "requestId was already used with a different comment body"),
+        .Archived => conflict("card-archived", "Archived cards are read-only"),
     }
 }
 
@@ -89,7 +283,7 @@ pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Respon
         .None => .None,
     }
     match move_card(project, id, body.status, body.expected_version, before, principal.actor, now_ms())? {
-        .Moved(row) => http.Response.json(200, card_response(row)),
+        .Moved(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
         .BeforeMissing => conflict("placement-changed", "The destination card is not in the requested status"),
@@ -120,13 +314,32 @@ pub fn resolve_attention_handler(principal: Principal, req: http.Request) -> htt
 
 priv fn attention_response(outcome: AttentionChange) -> http.Response {
     match outcome {
-        .Changed(row) => http.Response.json(200, card_response(row)),
+        .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
         .Stale => conflict("stale-card", "The card changed since it was read"),
         .AlreadyOpen => conflict("attention-already-open", "The card already has an open attention request"),
         .NoneOpen => conflict("attention-not-open", "The card has no open attention request"),
     }
+}
+
+priv fn card_json(status: u16, row: CardRow) -> http.Response {
+    let .Some(card) = card_response(row) else { return http.Response.status_problem(500) }
+    http.Response.json(status, card)
+}
+
+priv fn cards_json(rows: Vec<CardRow>) -> http.Response {
+    let cards: Vec<CardResponse> = []
+    for row in rows {
+        let .Some(card) = card_response(row) else { return http.Response.status_problem(500) }
+        cards.push(card)
+    }
+    http.Response.json(200, BoardResponse { cards })
+}
+
+priv fn comment_change_json(status: u16, rows: CommentChangeRows) -> http.Response {
+    let .Some(card) = card_response(rows.card) else { return http.Response.status_problem(500) }
+    http.Response.json(status, CommentChangeResponse { comment: comment_response(rows.comment), card })
 }
 
 pub fn now_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }

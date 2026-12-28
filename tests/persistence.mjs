@@ -10,4 +10,51 @@ const { cards } = await response.json();
 const handoff = cards.find((card) => card.title === "Verify the release handoff");
 assert.equal(handoff?.lastAnswer, "Include the migration.");
 assert.equal(handoff?.status, "in_progress");
-console.log("Card and answer survived recreating the application and database containers.");
+assert.equal(handoff?.description, "Review the migration checklist.\nKeep this answer with the card.");
+assert.deepEqual(handoff?.tags, ["database", "release"]);
+const discussion = cards.find((card) => card.title === "Follow the release discussion");
+assert.equal(discussion?.commentCount, 51);
+const comments = await fetch(`http://127.0.0.1:8080/api/v1/projects/${project}/cards/${discussion.id}/comments`, {
+    headers: { Authorization: "Bearer " + process.env.NAGARE_OWNER_TOKEN },
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(comments.status, 200);
+assert.equal((await comments.json()).comments[0].body, "Release follow-up 49");
+const archivedTitle = "Archive persists after recreation";
+assert.ok(!cards.some((card) => card.title === archivedTitle));
+const archivedResponse = await fetch(`http://127.0.0.1:8080/api/v1/projects/${project}/archive`, {
+    headers: { Authorization: "Bearer " + process.env.NAGARE_OWNER_TOKEN },
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(archivedResponse.status, 200);
+const archivedBoard = await archivedResponse.json();
+const archived = archivedBoard.cards.find((card) => card.title === archivedTitle);
+assert.ok(archived?.archivedAt);
+assert.equal(archived.status, "done");
+assert.equal(archived.commentCount, 1);
+assert.equal(archived.lastAnswer, "Yes, the work is complete.");
+
+const importProject = "http://127.0.0.1:8080/api/v1/projects/markdown-pilot-check";
+const importHeaders = { Authorization: "Bearer " + process.env.NAGARE_OWNER_TOKEN };
+const importTitle = "Verify the import receipt after restart";
+const beforeRetryResponse = await fetch(importProject + "/board", { headers: importHeaders, signal: AbortSignal.timeout(10_000) });
+assert.equal(beforeRetryResponse.status, 200);
+const beforeRetry = await beforeRetryResponse.json();
+const original = beforeRetry.cards.find((card) => card.title === importTitle);
+assert.ok(original);
+const receipt = await fetch(importProject + "/imports/markdown", {
+    method: "POST",
+    headers: { ...importHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({
+        source: "# Migration\n- [ ] Verify the import receipt after restart",
+        expectedCandidates: [{ line: 2, title: importTitle, lane: "Migration" }],
+        requestId: "persistence-receipt",
+    }),
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(receipt.status, 200);
+assert.deepEqual((await receipt.json()).cardIds, [original.id]);
+const afterRetryResponse = await fetch(importProject + "/board", { headers: importHeaders, signal: AbortSignal.timeout(10_000) });
+assert.equal(afterRetryResponse.status, 200);
+assert.deepEqual(await afterRetryResponse.json(), beforeRetry);
+console.log("Active and archived cards, details, answers, comments, and import receipts survived recreating the containers.");

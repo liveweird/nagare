@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -11,9 +11,20 @@ const waitingCard: Card = {
   status: "releasing",
   rank: 10,
   version: 2,
+  description: "Coordinate the release with the owner.",
+  tags: ["release"],
   attention: { question: "Can this ship on Friday?", blocking: true, requestedBy: "agent" },
   statusSince: "2026-12-26T12:00:00Z",
   updatedAt: "2026-12-27T11:50:00Z",
+  commentCount: 0,
+};
+
+const readyCard: Card = {
+  ...waitingCard,
+  id: "card-ready",
+  title: "Check the crowded board",
+  status: "ready",
+  version: 4,
 };
 
 function json(value: unknown, status = 200) {
@@ -23,6 +34,7 @@ function json(value: unknown, status = 200) {
 describe("Nagare board handoff", () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -56,6 +68,7 @@ describe("Nagare board handoff", () => {
       expect.objectContaining({ body: JSON.stringify({ answer: "Yes, ship Friday.", expectedVersion: 2 }) }),
     ));
     expect(await screen.findByText("Latest answer")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Choose release window" })).toHaveFocus();
 
     await user.click(screen.getByLabelText("Owner details"));
     await user.click(screen.getByRole("button", { name: "Disconnect" }));
@@ -74,5 +87,410 @@ describe("Nagare board handoff", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Owner token is invalid");
     expect(screen.getByLabelText("Owner token")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Nagare navigation" })).not.toBeInTheDocument();
+  });
+
+  it("refreshes a background board when its live event arrives", async () => {
+    const encoder = new TextEncoder();
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let betaChanged = false;
+    const betaCard: Card = {
+      ...waitingCard,
+      id: "beta-card",
+      title: "Answer the background question",
+      attention: { question: "Can this ship?", blocking: false, requestedBy: "agent" },
+    };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }, { slug: "beta", name: "Beta" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [] });
+      if (path === "/api/v1/projects/beta/board") return json({ cards: betaChanged ? [betaCard] : [] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await screen.findByRole("heading", { name: "Aleph" });
+    await waitFor(() => expect(stream).toBeDefined());
+    stream?.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/beta/board", expect.anything()));
+    await new Promise((resolve) => window.setTimeout(resolve, 20));
+    expect(fetch.mock.calls.filter(([input]) => String(input) === "/api/v1/events")).toHaveLength(1);
+
+    betaChanged = true;
+    stream?.enqueue(encoder.encode("event: board\ndata: {\"project\":\"beta\"}\n\n"));
+    expect(await screen.findByRole("button", { name: "Needs you, 1 open requests" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Aleph" })).toBeInTheDocument();
+    stream?.close();
+    cleanup();
+  });
+
+  it("preserves a dirty details draft and reloads after a live conflict", async () => {
+    const encoder = new TextEncoder();
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let currentCard = waitingCard;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [currentCard] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+      if (path.endsWith("/details")) return json({ detail: "The card changed since it was read" }, 409);
+      return json({ detail: `Unexpected request: ${path} ${init?.method ?? "GET"}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    const details = screen.getByRole("complementary", { name: "Card details: Choose release window" });
+    await user.click(within(details).getByRole("button", { name: "Edit details" }));
+    const description = within(details).getByLabelText("Description", { exact: true });
+    expect(within(details).getByLabelText("Tags, one per line", { exact: true })).toHaveValue("release");
+    await user.clear(description);
+    await user.type(description, "My unsaved release plan");
+    await user.keyboard("{Escape}");
+    expect(details).toBeInTheDocument();
+    expect(description).toHaveValue("My unsaved release plan");
+    expect(within(details).getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+    currentCard = { ...waitingCard, version: 3, description: "Updated by another session.", tags: ["release", "owner"] };
+    stream?.enqueue(encoder.encode("event: board\ndata: {\"project\":\"aleph\"}\n\n"));
+    expect(await within(details).findByText("This card changed while you were editing.")).toBeInTheDocument();
+    expect(description).toHaveValue("My unsaved release plan");
+
+    await user.click(within(details).getByRole("button", { name: "Save details" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      "/api/v1/projects/aleph/cards/card-1/details",
+      expect.objectContaining({
+        body: JSON.stringify({ description: "My unsaved release plan", tags: ["release"], expectedVersion: 2 }),
+      }),
+    ));
+    expect(description).toHaveValue("My unsaved release plan");
+
+    await user.click(within(details).getByRole("button", { name: "Reload latest" }));
+    await waitFor(() => expect(description).toHaveValue("Updated by another session."));
+    expect(within(details).getByLabelText("Tags, one per line", { exact: true })).toHaveValue("release\nowner");
+    expect(within(details).queryByText("This card changed while you were editing.")).not.toBeInTheDocument();
+    stream?.close();
+  });
+
+  it("keeps a newly selected card isolated from an earlier details save", async () => {
+    let finishSave: (() => void) | undefined;
+    const otherCard: Card = { ...waitingCard, id: "card-2", title: "Prepare the next release", version: 1, description: "Second card.", tags: [] };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path.endsWith("/board")) return json({ cards: [waitingCard, otherCard] });
+      if (path.endsWith("/card-1/details")) {
+        await new Promise<void>((resolve) => { finishSave = resolve; });
+        return json({ ...waitingCard, version: 3, description: "Saved first card." });
+      }
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    let details = screen.getByRole("complementary", { name: "Card details: Choose release window" });
+    await user.click(within(details).getByRole("button", { name: "Edit details" }));
+    await user.clear(within(details).getByLabelText("Description", { exact: true }));
+    await user.type(within(details).getByLabelText("Description", { exact: true }), "Saved first card.");
+    await user.click(within(details).getByRole("button", { name: "Save details" }));
+    await waitFor(() => expect(finishSave).toBeDefined());
+
+    await user.click(screen.getByRole("button", { name: "Open Prepare the next release" }));
+    details = screen.getByRole("complementary", { name: "Card details: Prepare the next release" });
+    expect(within(details).getByText("Second card.")).toBeInTheDocument();
+    finishSave?.();
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      "/api/v1/projects/aleph/cards/card-1/details",
+      expect.anything(),
+    ));
+    expect(screen.getByRole("complementary", { name: "Card details: Prepare the next release" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Card details: Choose release window" })).not.toBeInTheDocument();
+  });
+
+  it("keeps keyboard focus through a move and returns it to the card when details close", async () => {
+    let finishMove: (() => void) | undefined;
+    let currentCard = readyCard;
+    const movedCard = { ...readyCard, status: "in_progress" as const, version: 5 };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path.endsWith("/board")) return json({ cards: [currentCard] });
+      if (path.endsWith("/move")) {
+        await new Promise<void>((resolve) => { finishMove = resolve; });
+        currentCard = movedCard;
+        return json(movedCard);
+      }
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    const cardTrigger = await screen.findByRole("button", { name: "Open Check the crowded board" });
+    await user.click(cardTrigger);
+    const details = screen.getByRole("complementary", { name: "Card details: Check the crowded board" });
+    await user.selectOptions(within(details).getByRole("combobox", { name: "Status" }), "in_progress");
+    const moveButton = within(details).getByRole("button", { name: "Move card" });
+    moveButton.focus();
+    await user.keyboard("{Enter}");
+
+    expect(moveButton).toHaveAttribute("aria-disabled", "true");
+    expect(moveButton).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/move"))).toHaveLength(1);
+    finishMove?.();
+    await waitFor(() => expect(moveButton).toHaveAttribute("aria-disabled", "false"));
+    expect(moveButton).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("complementary", { name: "Card details: Check the crowded board" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Open Check the crowded board" })).toHaveFocus();
+  });
+
+  it("keeps a comment draft through paging and reuses its request ID after a network failure", async () => {
+    const latest = { id: "comment-2", body: "Latest note", author: "agent" as const, createdAt: "2026-12-28T06:00:00Z" };
+    const older = { id: "comment-1", body: "Older note", author: "owner" as const, createdAt: "2026-12-27T06:00:00Z" };
+    const submitted = { id: "comment-3", body: "<b>Plain</b>\nSecond line", author: "owner" as const, createdAt: "2026-12-28T07:00:00Z" };
+    let postAttempts = 0;
+    let olderAttempts = 0;
+    let finishRetry: (() => void) | undefined;
+    let currentCard = { ...readyCard, commentCount: 2 };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [currentCard] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      if (path.endsWith("/comments?before=comment-1")) {
+        olderAttempts += 1;
+        return olderAttempts === 1
+          ? json({ detail: "Could not load older comments" }, 503)
+          : json({ comments: [older], nextBefore: null });
+      }
+      if (path.endsWith("/comments") && init?.method === "POST") {
+        postAttempts += 1;
+        if (postAttempts === 1) return json({ detail: "Gateway timed out" }, 503);
+        await new Promise<void>((resolve) => { finishRetry = resolve; });
+        currentCard = { ...currentCard, commentCount: 3, updatedAt: submitted.createdAt };
+        return json({ comment: submitted, card: currentCard });
+      }
+      if (path.endsWith("/comments")) return json({ comments: postAttempts > 1 ? [submitted, latest] : [latest], nextBefore: "comment-1" });
+      return json({ detail: `Unexpected request: ${path}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Open Check the crowded board" }));
+    const details = screen.getByRole("complementary", { name: "Card details: Check the crowded board" });
+    expect(await within(details).findByText("Latest note")).toBeInTheDocument();
+    const draft = within(details).getByLabelText("Comment", { exact: true });
+    await user.type(draft, "<b>Plain</b>{enter}Second line");
+    await user.keyboard("{Escape}");
+    expect(draft).toHaveFocus();
+    expect(draft).toHaveValue("<b>Plain</b>\nSecond line");
+    await user.click(within(details).getByRole("button", { name: "Older comments" }));
+    expect(await within(details).findByRole("alert")).toHaveTextContent("Could not load older comments");
+    expect(within(details).getByText("Latest note")).toBeInTheDocument();
+    expect(within(details).queryByRole("button", { name: "Latest comments" })).not.toBeInTheDocument();
+    await user.click(within(details).getByRole("button", { name: "Older comments" }));
+    expect(await within(details).findByText("Older note")).toBeInTheDocument();
+    expect(draft).toHaveValue("<b>Plain</b>\nSecond line");
+    await user.click(within(details).getByRole("button", { name: "Latest comments" }));
+    expect(await within(details).findByText("Latest note")).toBeInTheDocument();
+
+    await user.click(within(details).getByRole("button", { name: "Add comment" }));
+    expect(await within(details).findByRole("alert")).toHaveTextContent("Gateway timed out");
+    expect(draft).toHaveValue("<b>Plain</b>\nSecond line");
+    await user.click(within(details).getByRole("button", { name: "Add comment" }));
+    await waitFor(() => expect(finishRetry).toBeDefined());
+    await user.type(draft, " (next draft)");
+    finishRetry?.();
+
+    expect(await within(details).findByText((_, element) => element?.tagName === "P" && element.textContent === submitted.body)).toBeInTheDocument();
+    expect(draft).toHaveValue("<b>Plain</b>\nSecond line (next draft)");
+    expect(randomUUID).toHaveBeenCalledTimes(1);
+    const posts = fetch.mock.calls.filter(([input, init]) => String(input).endsWith("/comments") && init?.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({ body: submitted.body, requestId: "00000000-0000-4000-8000-000000000001" }),
+      JSON.stringify({ body: submitted.body, requestId: "00000000-0000-4000-8000-000000000001" }),
+    ]);
+    expect(within(details).getByRole("heading", { name: "Comments 3" })).toBeInTheDocument();
+  });
+
+  it("archives a completed card and restores it from read-only archived details", async () => {
+    const doneCard: Card = {
+      ...readyCard,
+      id: "card-done",
+      title: "Published release notes",
+      status: "done",
+      version: 7,
+      attention: null,
+      lastAnswer: "Ship with the migration note.",
+      description: "Release notes and migration details.",
+      archivedAt: null,
+      commentCount: 1,
+    };
+    const archivedCard = { ...doneCard, version: 8, archivedAt: "2026-12-28T08:00:00Z" };
+    const restoredCard = { ...doneCard, version: 9, archivedAt: null };
+    const archivedComment = { id: "comment-archive", body: "History stays readable.", author: "agent", createdAt: "2026-12-28T07:30:00Z" };
+    let active = true;
+    let archived = false;
+    let activeCard = doneCard;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: active ? [activeCard] : [] });
+      if (path === "/api/v1/projects/aleph/archive") return json({ cards: archived ? [archivedCard] : [] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      if (path.endsWith("/comments")) return json({ comments: [archivedComment], nextBefore: null });
+      if (path.endsWith("/archive") && init?.method === "POST") {
+        active = false;
+        archived = true;
+        return json(archivedCard);
+      }
+      if (path.endsWith("/restore") && init?.method === "POST") {
+        active = true;
+        archived = false;
+        activeCard = restoredCard;
+        return json(restoredCard);
+      }
+      return json({ detail: `Unexpected request: ${path}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Show 1 cards in Done, Milestone 1" }));
+    await user.click(await screen.findByRole("button", { name: "Open Published release notes" }));
+    let details = screen.getByRole("complementary", { name: "Card details: Published release notes" });
+    const archiveAction = within(details).getByRole("button", { name: "Archive card" });
+    const commentDraft = within(details).getByLabelText("Comment", { exact: true });
+    await user.type(commentDraft, "Unsent draft");
+    expect(archiveAction).toHaveAttribute("aria-disabled", "true");
+    await user.clear(commentDraft);
+    const positionStatus = within(details).getByRole("combobox", { name: /^Status$/ });
+    await user.selectOptions(positionStatus, "ready");
+    expect(archiveAction).toHaveAttribute("aria-disabled", "true");
+    await user.selectOptions(positionStatus, "done");
+    await user.click(archiveAction);
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Card details: Published release notes" })).not.toBeInTheDocument());
+    expect(screen.getByRole("region", { name: "Aleph Kanban board" })).toHaveFocus();
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/card-done/archive", expect.objectContaining({
+      body: JSON.stringify({ expectedVersion: 7 }),
+    }));
+
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+    expect(await screen.findByRole("heading", { name: "Archived cards" })).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Open archived Published release notes" }));
+    details = screen.getByRole("complementary", { name: "Card details: Published release notes" });
+    expect(within(details).getByText("Release notes and migration details.")).toBeInTheDocument();
+    expect(within(details).getByText("Latest answer")).toBeInTheDocument();
+    expect(await within(details).findByText("History stays readable.")).toBeInTheDocument();
+    expect(within(details).queryByRole("button", { name: "Edit details" })).not.toBeInTheDocument();
+    expect(within(details).queryByLabelText("Comment", { exact: true })).not.toBeInTheDocument();
+    expect(within(details).queryByRole("heading", { name: "Position" })).not.toBeInTheDocument();
+
+    await user.click(within(details).getByRole("button", { name: "Restore card" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Open archived Published release notes" })).not.toBeInTheDocument());
+    expect(document.activeElement).toHaveClass("archive-main");
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/card-done/restore", expect.objectContaining({
+      body: JSON.stringify({ expectedVersion: 8 }),
+    }));
+    await user.click(screen.getByRole("button", { name: "Back to board" }));
+    expect(await screen.findByRole("button", { name: "Show 1 cards in Done, Milestone 1" })).toBeInTheDocument();
+  });
+
+  it("discards a stale Markdown preview and retries the same import receipt", async () => {
+    const oldSource = "- [ ] Old task";
+    const newSource = "- [ ] <b>New task</b>";
+    const importedCard = { ...readyCard, id: "imported-card", title: "<b>New task</b>", attention: null };
+    let finishOldPreview: ((response: Response) => void) | undefined;
+    let importAttempts = 0;
+    let imported = false;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: imported ? [importedCard] : [] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      if (path.endsWith("/imports/markdown/preview")) {
+        const body = JSON.parse(String(init?.body)) as { source: string };
+        if (body.source === oldSource) return new Promise<Response>((resolve) => { finishOldPreview = resolve; });
+        return json({
+          candidates: [{ line: 1, title: "<b>New task</b>", lane: "Imported" }],
+          skipped: [{ line: 2, reason: "already-active" }],
+        });
+      }
+      if (path.endsWith("/imports/markdown")) {
+        importAttempts += 1;
+        if (importAttempts === 1) return json({ detail: "Gateway timed out" }, 503);
+        imported = true;
+        return json({ requestId: "10000000-0000-4000-8000-000000000001", cardIds: ["imported-card"] }, 201);
+      }
+      return json({ detail: `Unexpected request: ${path}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockReturnValue("10000000-0000-4000-8000-000000000001");
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Import Markdown" }));
+    const source = screen.getByLabelText("Markdown backlog", { exact: true });
+    fireEvent.change(source, { target: { value: oldSource } });
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(finishOldPreview).toBeDefined());
+    fireEvent.change(source, { target: { value: newSource } });
+    await user.click(source);
+    await user.keyboard("{Escape}");
+    expect(source).toHaveValue(newSource);
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("<b>New task</b>")).toBeInTheDocument();
+    expect(screen.getByText("Lane Imported · line 1")).toBeInTheDocument();
+    expect(screen.getByText("Already active")).toBeInTheDocument();
+    finishOldPreview?.(json({ candidates: [{ line: 1, title: "Old task", lane: "Old" }], skipped: [] }));
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(screen.queryByText("Old task")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Import 1 card" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Gateway timed out");
+    await user.click(screen.getByRole("button", { name: "Import 1 card" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Imported 1 card.");
+    expect(screen.getByRole("button", { name: "Import Markdown" })).toHaveFocus();
+    expect(await screen.findByRole("button", { name: "Open <b>New task</b>" })).toBeInTheDocument();
+    expect(randomUUID).toHaveBeenCalledTimes(1);
+    const commits = fetch.mock.calls.filter(([input]) => String(input).endsWith("/imports/markdown"));
+    expect(commits).toHaveLength(2);
+    const expectedCandidates = [{ line: 1, title: "<b>New task</b>", lane: "Imported" }];
+    expect(commits.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({ source: newSource, expectedCandidates, requestId: "10000000-0000-4000-8000-000000000001" }),
+      JSON.stringify({ source: newSource, expectedCandidates, requestId: "10000000-0000-4000-8000-000000000001" }),
+    ]);
   });
 });

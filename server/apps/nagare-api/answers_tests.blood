@@ -14,3 +14,34 @@ test "handoff messages can span lines and count Unicode characters" {
     assert clean_message("żółć\nflow", 8) is .None
     assert clean_message("bad\u{1}control", 40) is .None
 }
+
+test "optional descriptions can be cleared" {
+    assert clean_optional_message("  ", 40) == .Some("")
+    assert clean_optional_message("  details\nnext  ", 40) == .Some("details\nnext")
+    assert clean_optional_message("bad\u{1}control", 40) is .None
+}
+
+test "tags are trimmed, ordered, bounded and unique" {
+    assert clean_tags([" backend ", "Urgent"]) == .Some(["backend", "Urgent"])
+    assert clean_tags(["same", "same"]) is .None
+    assert clean_tags(["line\nbreak"]) is .None
+    assert clean_tags(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]) is .None
+}
+
+test "positive decimal ids reject noncanonical cursors" {
+    assert positive_decimal_id("1") == .Some(1)
+    assert positive_decimal_id("9223372036854775807") == .Some(9_223_372_036_854_775_807)
+    assert positive_decimal_id("") is .None
+    assert positive_decimal_id("0") is .None
+    assert positive_decimal_id("01") is .None
+    assert positive_decimal_id("+1") is .None
+    assert positive_decimal_id("9223372036854775808") is .None
+}
+
+test "comment request ids use the bounded ASCII alphabet" {
+    assert valid_request_id("agent.retry_1-2")
+    assert !valid_request_id("")
+    assert !valid_request_id("contains space")
+    assert !valid_request_id("żółć")
+    assert !valid_request_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+}
