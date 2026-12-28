@@ -35,6 +35,33 @@ const commentBodySchema = z.string().refine(value => {
   return codePointCount(trimmed) >= 1 && codePointCount(trimmed) <= 4_000;
 }, "Must contain 1 to 4000 characters");
 const requestIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/);
+const expectedVersionSchema = z.number().int().positive();
+const relatedCardSchema = z.object({
+  id: cardIdSchema,
+  title: z.string().min(1),
+  status: z.enum(cardStatuses),
+  archived: z.boolean(),
+});
+const checklistTextSchema = z.string().refine(value => {
+  const trimmed = value.trim();
+  return codePointCount(trimmed) >= 1
+    && codePointCount(trimmed) <= 200
+    && !Array.from(trimmed).some(character => character < " " || character === "\u007f");
+}, "Checklist text must contain 1 to 200 visible characters on one line");
+const cardMutationScope = {
+  project: z.string().min(1).describe("Project slug"),
+  cardId: cardIdSchema,
+  expectedVersion: expectedVersionSchema,
+};
+const markdownSourceSchema = z.string().refine(
+  value => Buffer.byteLength(value, "utf8") <= 16_384,
+  "Markdown source must be at most 16384 UTF-8 bytes",
+);
+const markdownCandidateSchema = z.object({
+  line: z.number().int().min(1).max(500),
+  title: z.string().min(1),
+  lane: z.string().min(1),
+});
 const commentSchema = z.object({
   id: z.string(),
   body: z.string(),
@@ -56,6 +83,11 @@ const cardSchema = z.object({
   updatedAt: z.string().datetime().optional(),
   attention: attentionSchema.nullable(),
   lastAnswer: z.string().min(1).max(4_000).nullable().optional(),
+  parent: relatedCardSchema.nullable(),
+  children: z.array(relatedCardSchema),
+  prerequisites: z.array(relatedCardSchema),
+  dependents: z.array(relatedCardSchema),
+  checklist: z.array(z.object({ id: eventCursorSchema, text: z.string(), checked: z.boolean() })),
 });
 const laneLayoutSchema = z.object({
   lanes: z.array(laneSchema),
@@ -336,6 +368,94 @@ function buildServer(backend: BackendClient): McpServer {
         ...(tags === undefined ? {} : { tags: tags.map(tag => tag.trim()) }),
       },
     )),
+  );
+
+  server.registerTool(
+    "update_card_relationships",
+    {
+      title: "Update card relationships",
+      description: "Set or clear a card’s single parent, or add or remove a prerequisite. To link a child, set its parent. Unfinished prerequisites block starting, releasing, and completing a card.",
+      inputSchema: z.object({
+        ...cardMutationScope,
+        action: z.enum(["set_parent", "clear_parent", "add_prerequisite", "remove_prerequisite"]),
+        relatedCardId: cardIdSchema.optional().describe("Required except when clearing the parent"),
+      }).refine(
+        ({ action, relatedCardId }) => action === "clear_parent" ? relatedCardId === undefined : relatedCardId !== undefined,
+        "Supply relatedCardId for every action except clear_parent",
+      ),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion, action, relatedCardId }) => toolResult(
+      () => backend.updateCardRelationships(project, cardId, action === "clear_parent"
+        ? { expectedVersion, action }
+        : { expectedVersion, action, relatedCardId: relatedCardId! }),
+    ),
+  );
+
+  server.registerTool(
+    "update_card_checklist",
+    {
+      title: "Update a card checklist",
+      description: "Add, rename, check, uncheck, or remove one item. Read the current card version and item IDs with get_card.",
+      inputSchema: z.object({
+        ...cardMutationScope,
+        action: z.enum(["add", "rename", "set_checked", "remove"]),
+        itemId: eventCursorSchema.optional(),
+        text: checklistTextSchema.optional(),
+        checked: z.boolean().optional(),
+      }).refine(({ action, itemId, text, checked }) => {
+        return (itemId !== undefined) === (action !== "add")
+          && (text !== undefined) === (action === "add" || action === "rename")
+          && (checked !== undefined) === (action === "set_checked");
+      }, "Supply text for add or rename, itemId for every action except add, and checked for set_checked"),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion, action, itemId, text, checked }) => toolResult(() => {
+      switch (action) {
+        case "add":
+          return backend.updateCardChecklist(project, cardId, { expectedVersion, action, text: text!.trim() });
+        case "rename":
+          return backend.updateCardChecklist(project, cardId, { expectedVersion, action, itemId: itemId!, text: text!.trim() });
+        case "set_checked":
+          return backend.updateCardChecklist(project, cardId, { expectedVersion, action, itemId: itemId!, checked: checked! });
+        case "remove":
+          return backend.updateCardChecklist(project, cardId, { expectedVersion, action, itemId: itemId! });
+      }
+    }),
+  );
+
+  server.registerTool(
+    "preview_markdown_import",
+    {
+      title: "Preview a Markdown bulk import",
+      description: "Read which Markdown checklist items or bullet tasks would enter New. Headings name lanes. Review the candidates and skipped lines before importing.",
+      inputSchema: z.object({ project: z.string().min(1).describe("Project slug"), source: markdownSourceSchema }),
+      outputSchema: z.object({
+        candidates: z.array(markdownCandidateSchema).max(50),
+        skipped: z.array(z.object({ line: z.number().int().min(1).max(500), reason: z.string() })).max(500),
+      }),
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project, source }) => toolResult(() => backend.previewMarkdownImport(project, source)),
+  );
+
+  server.registerTool(
+    "import_markdown",
+    {
+      title: "Import a reviewed Markdown backlog",
+      description: "Create a batch of cards in New. Supply the original Markdown and the exact candidates from preview_markdown_import. The same request ID and payload can be retried safely.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        source: markdownSourceSchema,
+        expectedCandidates: z.array(markdownCandidateSchema).min(1).max(50),
+        requestId: requestIdSchema,
+      }),
+      outputSchema: z.object({ requestId: requestIdSchema, cardIds: z.array(cardIdSchema).min(1).max(50) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, ...input }) => toolResult(() => backend.importMarkdown(project, input)),
   );
 
   server.registerTool(

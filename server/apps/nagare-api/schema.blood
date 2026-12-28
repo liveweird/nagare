@@ -10,6 +10,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 5, name: "markdown_imports", up: MARKDOWN_IMPORTS },
         sql.Migration { version: 6, name: "project_agent_tokens", up: PROJECT_AGENT_TOKENS },
         sql.Migration { version: 7, name: "project_lane_order", up: PROJECT_LANE_ORDER },
+        sql.Migration { version: 8, name: "card_relationships_checklist", up: CARD_RELATIONSHIPS_CHECKLIST },
     ]
 }
 
@@ -119,4 +120,27 @@ ALTER TABLE card_events ALTER COLUMN card_id DROP NOT NULL;
 ALTER TABLE card_events ADD COLUMN project_id BIGINT REFERENCES projects(id) ON DELETE CASCADE;
 ALTER TABLE card_events ADD CONSTRAINT card_event_has_one_subject CHECK ((card_id IS NULL) <> (project_id IS NULL));
 CREATE INDEX card_events_project_timeline ON card_events(project_id, id) WHERE project_id IS NOT NULL;
+"#
+
+priv const CARD_RELATIONSHIPS_CHECKLIST: str = r#"
+CREATE TABLE card_parent (
+    child_id BIGINT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    parent_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    CHECK (child_id <> parent_id)
+);
+CREATE INDEX card_parent_parent ON card_parent(parent_id, child_id);
+CREATE TABLE card_prerequisites (
+    card_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    prerequisite_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    PRIMARY KEY (card_id, prerequisite_id),
+    CHECK (card_id <> prerequisite_id)
+);
+CREATE INDEX card_prerequisites_reverse ON card_prerequisites(prerequisite_id, card_id);
+CREATE TABLE card_checklist (
+    id BIGSERIAL PRIMARY KEY,
+    card_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    text VARCHAR(200) NOT NULL CHECK (char_length(text) BETWEEN 1 AND 200 AND text !~ '[\r\n]'),
+    checked BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX card_checklist_order ON card_checklist(card_id, id);
 "#

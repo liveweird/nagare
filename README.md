@@ -19,7 +19,7 @@ Back up the database before upgrading. Run `make up` with the newer code to appl
 
 ## Use the board
 
-Choose **Import Markdown** from a project board to preview an existing checklist before adding its new cards. Open a card to edit its description and tags, read or add comments, and handle questions in **Needs you**. Archive completed cards from their details, and use **Archive** on the project board to read their history or restore them.
+Choose **Import Markdown** from a project board to preview a pasted backlog or file before adding its new cards. Open a card to edit its details, link prerequisites and subtasks, manage checklist items, or read and add comments. Handle questions in **Needs you**. Archive completed cards from their details, and use **Archive** on the project board to read their history or restore them.
 
 Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. **Move card** supports reordering, and **Card workflows** supports merging and splitting cards.
 
@@ -108,6 +108,8 @@ Call `request_attention` with a specific question. After an owner answers it, th
 Use `update_card_details` with the current version to update the description and tags. Use `list_comments` and `add_comment` for ordinary discussion. When retrying an `add_comment` call after a connection failure, reuse its request ID.
 
 Use `get_project_overview`, `search_cards`, `get_card`, and `list_activity` to browse the board. `update_card_details` can also change the title or lane. Use `reorder_card`, `merge_cards`, and `split_card` with current card versions. Use `list_lanes` to get the revision for `reorder_lanes`, `merge_lanes`, or `split_lane`. See the [workflow notes](docs/workflow.md) for merge and split behavior.
+
+Use `update_card_relationships` to set a parent or manage prerequisites, and `update_card_checklist` to manage individual items. For bulk import, run `preview_markdown_import` then pass the reviewed candidates and original Markdown to `import_markdown`.
 
 ## Development
 

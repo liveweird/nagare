@@ -21,6 +21,31 @@ export interface AttentionRequest {
   requestedBy: "owner" | "agent";
 }
 
+export interface RelatedCard {
+  id: string;
+  title: string;
+  status: CardStatus;
+  archived: boolean;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export type RelationshipChange = { expectedVersion: number } & (
+  | { action: "set_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId: string }
+  | { action: "clear_parent" }
+);
+
+export type ChecklistChange = { expectedVersion: number } & (
+  | { action: "add"; text: string }
+  | { action: "rename"; itemId: string; text: string }
+  | { action: "set_checked"; itemId: string; checked: boolean }
+  | { action: "remove"; itemId: string }
+);
+
 export interface Card {
   id: string;
   title: string;
@@ -36,6 +61,27 @@ export interface Card {
   updatedAt?: string;
   attention: AttentionRequest | null;
   lastAnswer?: string | null;
+  parent: RelatedCard | null;
+  children: RelatedCard[];
+  prerequisites: RelatedCard[];
+  dependents: RelatedCard[];
+  checklist: ChecklistItem[];
+}
+
+export interface MarkdownCandidate {
+  line: number;
+  title: string;
+  lane: string;
+}
+
+export interface MarkdownPreview {
+  candidates: MarkdownCandidate[];
+  skipped: { line: number; reason: string }[];
+}
+
+export interface MarkdownReceipt {
+  requestId: string;
+  cardIds: string[];
 }
 
 export interface Comment {

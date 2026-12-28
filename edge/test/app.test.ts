@@ -11,6 +11,7 @@ import { BackendClient } from "../src/backend.js";
 import type { BoardInvalidation } from "../src/events.js";
 
 const agentToken = "test-agent-token-is-long-enough";
+const emptyCardOrganization = { parent: null, children: [], prerequisites: [], dependents: [], checklist: [] };
 const servers: Server[] = [];
 
 afterEach(async () => {
@@ -199,6 +200,10 @@ test("requires a Blood-verified agent session before MCP dispatch", async () => 
     "add_comment",
     "create_card",
     "update_card_details",
+    "update_card_relationships",
+    "update_card_checklist",
+    "preview_markdown_import",
+    "import_markdown",
     "reorder_card",
     "merge_cards",
     "split_card",
@@ -271,6 +276,7 @@ test("lists and adds card comments through the scoped MCP backend", async () => 
         rank: 1,
         version: 3,
         attention: null,
+        ...emptyCardOrganization,
       },
     });
   });
@@ -563,6 +569,7 @@ test("streams authorized invalidations for HTTP and MCP writes", async () => {
       rank: nextCardId,
       version: 1,
       attention: null,
+      ...emptyCardOrganization,
     });
   });
   api.post("/api/v1/projects/:project/cards/:id/details", (request, response) => {
@@ -578,6 +585,7 @@ test("streams authorized invalidations for HTTP and MCP writes", async () => {
       rank: 1,
       version: request.body.expectedVersion + 1,
       attention: null,
+      ...emptyCardOrganization,
     });
   });
 
@@ -660,6 +668,7 @@ test("streams authorized invalidations for HTTP and MCP writes", async () => {
       rank: 1,
       version: 2,
       attention: null,
+      ...emptyCardOrganization,
     });
     assert.deepEqual(await ownerEvents.next(), { event: "board", data: { project: "nagare" } });
     assert.deepEqual(await agentEvents.next(), { event: "board", data: { project: "nagare" } });
@@ -715,7 +724,7 @@ test("announces a new visible project when a concurrent board write authorizes f
     response.status(201).json(request.body);
   });
   api.post("/api/v1/projects/:project/cards", (request, response) => {
-    response.status(201).json({ id: "1", title: request.body.title, lane: "General", description: "", tags: [], commentCount: 0, archivedAt: null, status: "new", rank: 1, version: 1, attention: null });
+    response.status(201).json({ id: "1", title: request.body.title, lane: "General", description: "", tags: [], commentCount: 0, archivedAt: null, status: "new", rank: 1, version: 1, attention: null, ...emptyCardOrganization });
   });
 
   const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
@@ -988,5 +997,6 @@ function cardPayload(id: string) {
     statusSince: "2026-12-27T12:00:00.000Z",
     updatedAt: "2026-12-28T12:00:00.000Z",
     attention: null,
+    ...emptyCardOrganization,
   };
 }

@@ -14,6 +14,12 @@ assert.equal(handoff?.description, "Review the migration checklist.\nKeep this a
 assert.deepEqual(handoff?.tags, ["database", "release"]);
 const discussion = cards.find((card) => card.title === "Follow the release discussion");
 assert.equal(discussion?.commentCount, 51);
+const related = cards.find((card) => card.title === "Run verification checklist");
+assert.equal(related?.parent?.title, "Plan the verification release");
+assert.equal(related?.prerequisites[0]?.title, "Prepare verification inputs");
+assert.deepEqual(related?.checklist.map(({ text, checked }) => ({ text, checked })), [
+    { text: "Verify the output", checked: true },
+]);
 const comments = await fetch(`http://127.0.0.1:8080/api/v1/projects/${project}/cards/${discussion.id}/comments`, {
     headers: { Authorization: "Bearer " + process.env.NAGARE_OWNER_TOKEN },
     signal: AbortSignal.timeout(10_000),
@@ -74,4 +80,4 @@ const ordered = await fetch("http://127.0.0.1:8080/api/v1/projects/lane-workflow
 });
 assert.equal(ordered.status, 200);
 assert.deepEqual((await ordered.json()).lanes, ["Review", "Alpha", "Beta"]);
-console.log("Cards, attention history, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");
+console.log("Cards, relationships, checklists, attention history, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");

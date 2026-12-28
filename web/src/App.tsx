@@ -3,6 +3,7 @@ import { ApiError, NagareApi, type BoardEvent } from "./api";
 import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
 import { CardWorkflows } from "./CardWorkflows";
+import { CardDependencies } from "./CardDependencies";
 import { AttentionIcon, ChevronIcon, HistoryIcon, MenuIcon, PlusIcon, QuestionIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
 import { ProjectAgentTokens } from "./ProjectAgentTokens";
@@ -458,12 +459,14 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
             api={api}
             project={currentProject}
             archive={currentArchive}
+            activeBoard={workspace.boards[currentProject.slug] ?? EMPTY_BOARD}
             loading={workspace.archiveLoading[currentProject.slug] ?? false}
             selectedCard={selectedCard}
             onSelect={(card) => setSelectedCardId(card.id)}
             onSelectionMissing={() => setSelectedCardId(null)}
             onCloseDetails={() => setSelectedCardId(null)}
             onBack={() => selectProject(currentProject.slug)}
+            onOpenActive={(card) => { selectProject(currentProject.slug); setSelectedCardId(card.id); }}
             onCardRestored={(card) => {
               workspace.invalidateMembershipReads(currentProject.slug);
               setSelectedCardId((current) => current === card.id ? null : current);
@@ -617,7 +620,7 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
             else cardTriggers.current.delete(card.id);
           }} />} />
       </div>
-      {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}`} api={api} project={project.slug} card={selectedCard} board={board} onUpdated={onCardUpdated} onBoardChanged={onImportCommitted} onArchived={(card) => {
+      {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}`} api={api} project={project.slug} card={selectedCard} board={board} onOpenCard={onSelect} onUpdated={onCardUpdated} onBoardChanged={onImportCommitted} onArchived={(card) => {
         if (selectedCardId.current === card.id) {
           pendingCardFocus.current = card.id;
           pendingMembershipRemoval.current = card.id;
@@ -628,9 +631,9 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
   );
 }
 
-function ArchiveView({ api, project, archive, loading, selectedCard, onSelect, onCloseDetails, onSelectionMissing, onBack, onCardRestored, onError }: {
-  api: NagareApi; project: Project; archive: Board; loading: boolean; selectedCard: Card | null;
-  onSelect: (card: Card) => void; onCloseDetails: () => void; onSelectionMissing: () => void; onBack: () => void;
+function ArchiveView({ api, project, archive, activeBoard, loading, selectedCard, onSelect, onCloseDetails, onSelectionMissing, onBack, onOpenActive, onCardRestored, onError }: {
+  api: NagareApi; project: Project; archive: Board; activeBoard: Board; loading: boolean; selectedCard: Card | null;
+  onSelect: (card: Card) => void; onCloseDetails: () => void; onSelectionMissing: () => void; onBack: () => void; onOpenActive: (card: Card) => void;
   onCardRestored: (card: Card) => void; onError: (error: unknown) => void;
 }) {
   const layout = useRef<HTMLElement>(null);
@@ -681,7 +684,7 @@ function ArchiveView({ api, project, archive, loading, selectedCard, onSelect, o
           </div>
         )}
       </div>
-      {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}:archived`} api={api} project={project.slug} card={selectedCard} board={EMPTY_BOARD} archived onUpdated={() => undefined} onRestored={(card) => {
+      {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}:archived`} api={api} project={project.slug} card={selectedCard} board={activeBoard} archived onOpenCard={onOpenActive} onUpdated={() => undefined} onRestored={(card) => {
         if (selectedCardId.current === card.id) {
           pendingCardFocus.current = card.id;
           pendingMembershipRemoval.current = card.id;
@@ -704,6 +707,7 @@ function MarkdownImporter({ api, project, onImported, onCancel }: { api: NagareA
   const previewSequence = useRef(0);
   const pendingImport = useRef(false);
   const retryImport = useRef<{ source: string; expectedCandidates: ImportCandidate[]; requestId: string } | null>(null);
+  const fileSequence = useRef(0);
   const cancelButton = useRef<HTMLButtonElement>(null);
   sourceRef.current = source;
   useEffect(() => {
@@ -713,6 +717,7 @@ function MarkdownImporter({ api, project, onImported, onCancel }: { api: NagareA
   const byteCount = new TextEncoder().encode(source).length;
   const lineCount = source ? source.split(/\r\n?|\n/).length : 0;
   const updateSource = (value: string) => {
+    fileSequence.current += 1;
     sourceRef.current = value;
     previewSequence.current += 1;
     retryImport.current = null;
@@ -721,6 +726,20 @@ function MarkdownImporter({ api, project, onImported, onCancel }: { api: NagareA
     setPreviewBusy(false);
     setError(null);
     setResult(null);
+  };
+  const loadFile = async (file: File | undefined) => {
+    if (!file) return;
+    const sequence = ++fileSequence.current;
+    setError(null);
+    if (!/\.(md|txt)$/i.test(file.name)) { setError("Choose a .md or .txt file."); return; }
+    if (file.size > 16_384) { setError("Choose a file up to 16,384 bytes."); return; }
+    try {
+      const contents = await file.text();
+      if (!mounted.current || fileSequence.current !== sequence) return;
+      updateSource(contents);
+    } catch (reason) {
+      if (mounted.current && fileSequence.current === sequence) setError(errorMessage(reason));
+    }
   };
   const requestPreview = async () => {
     if (previewBusy || !source.trim()) return;
@@ -790,6 +809,7 @@ function MarkdownImporter({ api, project, onImported, onCancel }: { api: NagareA
       <header><div><h2 id="markdown-import-heading">Import Markdown</h2><p>Preview unchecked tasks before adding them to this board.</p></div><button ref={cancelButton} type="button" onClick={onCancel}>Cancel</button></header>
       <form onSubmit={(event) => { event.preventDefault(); void requestPreview(); }}>
         <label htmlFor="markdown-backlog">Markdown backlog</label>
+        <label className="import-file-label">Or choose a Markdown file (.md or .txt)<input type="file" accept=".md,.txt,text/markdown,text/plain" onChange={(event) => { void loadFile(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
         <textarea id="markdown-backlog" value={source} onChange={(event) => updateSource(event.currentTarget.value)} rows={8} autoFocus />
         <div className="import-source-meta"><span>{byteCount.toLocaleString()} bytes · {lineCount} lines</span><span>Limits: 16,384 UTF-8 bytes, 500 lines, 50 candidates</span></div>
         <button className="primary-button" disabled={previewBusy || !source.trim()}>{previewBusy ? "Previewing…" : "Preview"}</button>
@@ -816,9 +836,25 @@ function BoardCard({ card, selected, onSelect, buttonRef }: { card: Card; select
   const statusAge = compactAge(card.statusSince);
   const updatedAt = card.updatedAt ? Date.parse(card.updatedAt) : Number.NaN;
   const recentlyUpdated = Number.isFinite(updatedAt) && Date.now() - updatedAt < 60 * 60 * 1_000;
+  const { parent, children = [], prerequisites = [], dependents = [], checklist = [] } = card;
+  const blockedPrerequisites = prerequisites.filter((item) => item.status !== "done").length;
+  const completed = checklist.filter((item) => item.checked).length;
   return (
     <article className={selected ? "board-card selected" : "board-card"}>
       <button ref={buttonRef} className="card-link" onClick={() => onSelect(card)} aria-label={`Open ${card.title}`}><span>{card.title}</span></button>
+      {(parent || children.length || prerequisites.length || dependents.length || checklist.length) ? <div className="card-signals">
+        {parent && <span title={`Subtask of ${parent.title}${parent.archived ? " (archived)" : ""}`}>↳ {parent.title}</span>}
+        {children.length > 0 && <span>{children.length} subtask{children.length === 1 ? "" : "s"}</span>}
+        {prerequisites.length > 0 && (
+          <span className={blockedPrerequisites ? "signal-blocked" : ""}>
+            {blockedPrerequisites
+              ? `Waiting on ${blockedPrerequisites} prerequisite${blockedPrerequisites === 1 ? "" : "s"}`
+              : `${prerequisites.length} prerequisite${prerequisites.length === 1 ? "" : "s"} done`}
+          </span>
+        )}
+        {dependents.length > 0 && <span>Required by {dependents.length}</span>}
+        {checklist.length > 0 && <span>Checklist {completed}/{checklist.length}</span>}
+      </div> : null}
       <footer>
         {card.attention && <span className={card.attention.blocking ? "attention-pill blocking" : "attention-pill"}>
           {card.attention.blocking ? <AttentionIcon /> : <QuestionIcon />}
@@ -849,8 +885,9 @@ function CardCreator({ api, project, lanes, onCreated, onCancel, onError }: { ap
   );
 }
 
-function CardDetails({ api, project, card, board, archived = false, onUpdated, onArchived, onRestored, onBoardChanged, onClose, onError }: {
+function CardDetails({ api, project, card, board, archived = false, onOpenCard, onUpdated, onArchived, onRestored, onBoardChanged, onClose, onError }: {
   api: NagareApi; project: string; card: Card; board: Board; archived?: boolean;
+  onOpenCard?: (card: Card) => void;
   onUpdated: (card: Card) => void; onArchived?: (card: Card) => void; onRestored?: (card: Card) => void;
   onBoardChanged?: () => void; onClose: () => void; onError: (error: unknown) => void;
 }) {
@@ -1102,6 +1139,7 @@ function CardDetails({ api, project, card, board, archived = false, onUpdated, o
           </>
         )}
       </section>
+      <CardDependencies api={api} project={project} card={card} board={board} archived={archived} onOpen={onOpenCard} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} />
       {!archived && <CardWorkflows api={api} project={project} card={card} board={board} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} onError={onError} />}
       <section className="details-section comments-section" aria-labelledby={`${commentId}-heading`}>
         <div className="details-heading">

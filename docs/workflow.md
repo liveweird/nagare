@@ -14,6 +14,14 @@ The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PRO
 
 Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are plain text and tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
 
+## Relationships and checklists
+
+Open a card’s Relationships section to set its parent, link an existing card as a subtask, or add a prerequisite. A card has at most one parent and can have several prerequisites. The links show card titles and statuses in both directions. Board cards show relationship counts and call out unfinished prerequisites. New relationships connect active cards in the same project, and each relationship type rejects cycles.
+
+All direct prerequisites must be Done before an owner or agent can move a card into In Progress, Releasing, or Done. An archived Done card still satisfies its prerequisite. Reopening a prerequisite makes the waiting state visible again and leaves dependent cards in their current status.
+
+An active card can have a checklist of up to 100 items. Owners and agents can add, rename, check, uncheck, and remove items. Checklist progress appears on the board. A checklist and its parent or child links are independent of workflow status. MCP exposes the same data in `get_card` and `list_cards`, and accepts versioned changes through `update_card_relationships` and `update_card_checklist`.
+
 ## Status and feedback
 
 The owner accepts new ideas and resolves feedback requests. Only the owner can change a New card’s status or move a card into Accepted from another status. After acceptance, agents can move cards through the workflow, including putting work On Hold, marking it Done, and reopening it. `start_card` requires Ready and moves the card to In Progress.
@@ -22,7 +30,7 @@ While a blocking feedback request is open, only the owner can change the card’
 
 ## Card and lane workflows
 
-To merge two cards, choose the card to keep and resolve any open question on the source first. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, and answers. The owner can restore that source independently.
+To merge two cards, choose the card to keep and resolve any open question on the source first. If an active card depends on an unfinished source, complete the source or change the prerequisite before merging. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, answers, relationships, and checklist. The owner can restore that source independently.
 
 Splitting keeps the original card and creates the smaller tasks in New. Children use the original lane by default. You can supply a remaining description for the original. Card operations use the current versions and apply together, so retrying with stale versions returns a conflict.
 
@@ -50,9 +58,9 @@ The owner can archive a Done card once its attention request is resolved. Archiv
 
 ## Markdown import
 
-The owner can paste a Markdown backlog and preview what will become cards. Unordered bullets and unchecked tasks become New cards. Headings set the lane, with General as the default. The preview identifies completed tasks, non-task lines, and duplicates without adding cards. An active card with the same title and lane blocks a duplicate, even if it is Done. Archived cards do not block import.
+In the browser, open **Import Markdown** and paste a backlog or choose a Markdown or plain-text file. Unordered bullets and unchecked tasks become New cards. Headings set the lane, with General as the default. The preview identifies completed tasks, non-task lines, and duplicates without adding cards. An active card with the same title and lane blocks a duplicate, even if it is Done. Archived cards do not block import.
 
-Confirming adds the reviewed cards together in source order. If another board change affects the candidate list, review a fresh preview before confirming again. A retry of the same confirmed request returns its original receipt.
+Owners and agents can import into their accessible projects. Through MCP, use `preview_markdown_import` to review the candidates and then `import_markdown` with the original source, exact candidate list, and a request ID. Confirming adds the reviewed cards together in source order. If another board change affects the candidate list, review a fresh preview before confirming again. A retry of the same confirmed request returns its original receipt.
 
 ## Live board
 
