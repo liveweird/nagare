@@ -26,16 +26,18 @@ export interface RelatedCard {
   title: string;
   status: CardStatus;
   archived: boolean;
+  blocking?: boolean;
 }
 
 export interface ChecklistItem {
   id: string;
   text: string;
   checked: boolean;
+  depth?: number;
 }
 
 export type RelationshipChange = { expectedVersion: number } & (
-  | { action: "set_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId: string }
+  | { action: "set_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId: string; blocking?: boolean }
   | { action: "clear_parent" }
 );
 
@@ -48,6 +50,7 @@ export type ChecklistChange = { expectedVersion: number } & (
 
 export interface Card {
   id: string;
+  externalId?: string | null;
   title: string;
   lane: string;
   description: string;
@@ -82,6 +85,30 @@ export interface MarkdownPreview {
 export interface MarkdownReceipt {
   requestId: string;
   cardIds: string[];
+}
+
+export interface StructuredCardInput {
+  ref: string;
+  title: string;
+  lane?: string;
+  description?: string;
+  tags?: string[];
+  status?: CardStatus;
+  completed?: boolean;
+  externalId?: string | null;
+  archived?: boolean;
+  parentRef?: string | null;
+  prerequisites?: { ref: string; blocking?: boolean }[];
+  checklist?: { text: string; checked?: boolean; depth?: number }[];
+}
+
+export interface ProjectExport {
+  formatVersion: 1;
+  project: unknown;
+  lanes: unknown;
+  cards: unknown;
+  activity: unknown;
+  [key: string]: unknown;
 }
 
 export interface Comment {

@@ -284,7 +284,6 @@ test("the owner archives and restores a completed card with its history and save
     const params = { project, id: card.id };
     const archivePath = cardPath + "/archive";
     const restorePath = cardPath + "/restore";
-    await call("POST", archivePath, { token: owner, status: 409, params, body: { expectedVersion: card.version } });
     const done = await call("POST", cardPath + "/move", {
         token: owner, params, body: { status: "done", expectedVersion: card.version },
     });
@@ -301,8 +300,6 @@ test("the owner archives and restores a completed card with its history and save
     });
     const ownerEvent = await openEvents(t, owner);
     assert.deepEqual(await ownerEvent(), { type: "ready", data: {} });
-    await call("GET", projectPath + "/archive", { token: agent, status: 403, params: { project } });
-    await call("POST", archivePath, { token: agent, status: 403, params, body: { expectedVersion: readyToArchive.version } });
     await call("POST", archivePath, { token: owner, status: 409, params, body: { expectedVersion: readyToArchive.version - 1 } });
     const archived = await call("POST", archivePath, { token: owner, params, body: { expectedVersion: readyToArchive.version } });
     assert.deepEqual(await ownerEvent(), { type: "board", data: { project } });
@@ -548,7 +545,7 @@ test("card relationships and checklist changes share scope, versions, and workfl
     const checklistCard = await read(child);
     const withItem = await post(checklistCard, "/checklist", { action: "add", text: " Review the output " });
     const item = withItem.checklist[0];
-    assert.deepEqual(item, { id: item.id, text: "Review the output", checked: false });
+    assert.deepEqual(item, { id: item.id, text: "Review the output", checked: false, depth: 0 });
     const invalid = await fetch(`${origin}/api/v1/projects/${project}/cards/${child.id}/checklist`, {
         method: "POST",
         headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
@@ -879,7 +876,7 @@ test("scoped agents edit, reorder, merge, split, and browse cards with retained 
     assert.equal(merged.source.status, "releasing");
     assert.equal(merged.source.commentCount, 1);
     assert.equal(merged.source.lastAnswer, "Keep the source history.");
-    await call("GET", cardPath, { token, params: sourceParams, status: 404 });
+    assert.ok((await call("GET", cardPath, { token, params: sourceParams })).archivedAt);
     assert.equal((await call("GET", cardPath, { token: owner, params: sourceParams })).commentCount, 1);
 
     const splitBody = { expectedVersion: merged.card.version, remainingDescription: "Keep the delivery review", cards: [
@@ -964,4 +961,159 @@ test("lane changes persist ordering, keep card status and rank, and reject stale
     assert.equal(outside.isError, true);
     const saved = await invoke(7, "reorder_lanes", { expectedRevision: split.structuredContent.revision, lane: "Review", beforeLane: "Alpha" });
     assert.deepEqual(saved.structuredContent.lanes, ["Review", "Alpha", "Beta"]);
+});
+
+test("structured import, export, and scoped archive preserve external identity and relationship semantics", async () => {
+    const source = "portable-project";
+    const destination = "portable-copy";
+    const params = { project: source };
+    const structuredPath = projectPath + "/imports/structured";
+    const exportPath = projectPath + "/export";
+    const externalPath = projectPath + "/cards/by-external-id";
+    for (const slug of [source, destination]) {
+        await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug, name: slug } });
+    }
+    const credential = await call("POST", agentTokensPath, {
+        token: owner, status: 201, params, body: { label: "Portable project integration" },
+    });
+    const scoped = credential.token;
+    const rpc = await connectMcp(origin, scoped);
+    let nextRpcId = 2;
+    const tool = async (name, args = {}) => {
+        const result = await rpc({
+            id: nextRpcId++, method: "tools/call",
+            params: { name, arguments: { project: source, ...args } },
+        });
+        assert.notEqual(result.isError, true, JSON.stringify(result.content));
+        return result.structuredContent;
+    };
+    const cards = [
+        {
+            ref: "implement", title: "Implement migration", externalId: "tracker:ABC+1",
+            description: "Preserve the existing workflow.\nCheck after import.", tags: ["migration", "release"],
+            lane: "Deployment", status: "ready", parentRef: "milestone",
+            prerequisites: [{ ref: "review", blocking: false }],
+            checklist: [
+                { text: "Verify rollout", checked: true },
+                { text: "Check staging", checked: true, depth: 1 },
+                { text: "Check worker", depth: 2 },
+                { text: "Schedule deployment" },
+            ],
+        },
+        { ref: "milestone", title: "Original milestone", status: "accepted" },
+        { ref: "review", title: "Review migration", status: "new" },
+        { ref: "done", title: "Completed milestone", completed: true, archived: true },
+        { ref: "hold", title: "Paused milestone", status: "on_hold" },
+        { ref: "running", title: "In progress milestone", status: "in_progress" },
+        { ref: "releasing", title: "Releasing milestone", status: "releasing" },
+    ];
+    const requestId = "structured-test";
+    const receipt = await tool("import_structured_cards", { requestId, cards });
+    assert.equal(receipt.cardIds.length, cards.length);
+    assert.deepEqual(await call("POST", structuredPath, {
+        token: scoped, params, body: { requestId, cards },
+    }), receipt);
+    await call("POST", structuredPath, {
+        token: scoped, status: 409, params, body: { requestId, cards: [{ ref: "different", title: "Different payload" }] },
+    });
+    await call("POST", structuredPath, {
+        token: scoped, status: 400, params, body: { requestId: "cyclic", cards: [
+            { ref: "first", title: "First", parentRef: "second" },
+            { ref: "second", title: "Second", parentRef: "first" },
+        ] },
+    });
+    await call("POST", structuredPath, {
+        token: scoped, status: 409, params, body: { requestId: "collision", cards: [
+            { ref: "should-not-exist", title: "Must not be partially imported" },
+            { ref: "collision", title: "Duplicate external ID", externalId: "tracker:ABC+1" },
+        ] },
+    });
+
+    const card = await call("GET", externalPath, { token: scoped, params, query: { externalId: "tracker:ABC+1" } });
+    const externalId = card.externalId;
+    const cardParams = { ...params, id: card.id };
+    assert.deepEqual(await tool("get_card_by_external_id", { externalId }), card);
+    assert.equal(card.id, receipt.cardIds[0]);
+    assert.equal(card.parent.id, receipt.cardIds[1]);
+    assert.equal(card.prerequisites[0].blocking, false);
+    assert.deepEqual(card.checklist.map(({ depth, checked }) => [depth, checked]), [
+        [0, true], [1, true], [2, false], [0, false],
+    ]);
+    await call("GET", externalPath, { token: scoped, status: 404, params, query: { externalId: "tracker:abc+1" } });
+    await call("GET", externalPath, { token: scoped, status: 403, params: { project: destination }, query: { externalId } });
+    const started = await tool("start_card", { cardId: card.id, expectedVersion: card.version });
+    assert.equal(started.status, "in_progress");
+    const switched = await tool("update_card_relationships", {
+        cardId: card.id, expectedVersion: started.version, action: "add_prerequisite",
+        relatedCardId: receipt.cardIds[2], blocking: true,
+    });
+    assert.equal(switched.prerequisites[0].blocking, true);
+    await call("POST", cardPath + "/move", {
+        token: owner, status: 409, params: cardParams, body: { status: "done", expectedVersion: switched.version },
+    });
+    const advisory = await tool("update_card_relationships", {
+        cardId: card.id, expectedVersion: switched.version, action: "add_prerequisite",
+        relatedCardId: receipt.cardIds[2], blocking: false,
+    });
+    await call("POST", commentsPath, {
+        token: scoped, status: 201, params: cardParams, body: { body: "Retain this comment in the export.", requestId: "portable-comment" },
+    });
+    const asked = await call("POST", cardPath + "/attention", {
+        token: scoped, params: cardParams, body: { question: "Keep this resolved question?", blocking: false, expectedVersion: advisory.version },
+    });
+    const answered = await call("POST", cardPath + "/attention/resolve", {
+        token: owner, params: cardParams, body: { answer: "Yes, include it.", expectedVersion: asked.version },
+    });
+    const archived = await tool("archive_card", { cardId: card.id, expectedVersion: answered.version });
+    assert.equal(archived.status, "in_progress");
+    assert.equal(archived.externalId, externalId);
+    assert.ok(archived.archivedAt);
+    const archive = await tool("list_archived_cards");
+    assert.ok(archive.cards.some(({ id }) => id === card.id));
+    await call("POST", projectPath + "/cards", {
+        token: scoped, status: 409, params, body: { title: "Archived ID still reserved", externalId },
+    });
+
+    const exported = await call("GET", exportPath, { token: scoped, params });
+    assert.deepEqual(await tool("export_project"), exported);
+    assert.equal(exported.formatVersion, 1);
+    assert.equal(exported.cards.length, cards.length);
+    assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).comments[0].body, "Retain this comment in the export.");
+    assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).attention[0].answer, "Yes, include it.");
+    assert.ok(exported.activity.some(({ actor, kind }) => actor === "agent" && kind === "archived"));
+    assert.ok(!JSON.stringify(exported).includes("Portable project integration"));
+    await call("GET", exportPath, { token: scoped, status: 403, params: { project: destination } });
+
+    const copy = await call("POST", structuredPath, {
+        token: owner, status: 201, params: { project: destination }, body: { requestId: "from-export", cards: exported.cards },
+    });
+    assert.equal(copy.cardIds.length, cards.length);
+    const copied = await call("GET", externalPath, { token: owner, params: { project: destination }, query: { externalId } });
+    assert.notEqual(copied.id, card.id);
+    assert.equal(copied.status, archived.status);
+    assert.ok(copied.archivedAt);
+    assert.equal(copied.prerequisites[0].blocking, false);
+    const restored = await tool("restore_card", { cardId: card.id, expectedVersion: archived.version });
+    assert.equal(restored.archivedAt, null);
+    assert.equal(restored.status, archived.status);
+    assert.equal(restored.externalId, externalId);
+});
+
+test("MCP can import a structured JSON source larger than the default gateway body limit", async () => {
+    const slug = "structured-transport";
+    await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug, name: "Structured transport" } });
+    const credential = await call("POST", agentTokensPath, {
+        token: owner, status: 201, params: { project: slug }, body: { label: "Structured transport" },
+    });
+    const rpc = await connectMcp(origin, credential.token);
+    const cards = Array.from({ length: 28 }, (_, i) => ({
+        ref: `card-${i}`, title: `Imported card ${i}`, description: "x".repeat(4_000),
+    }));
+    const result = await rpc({
+        id: 2, method: "tools/call", params: {
+            name: "import_structured_cards", arguments: { project: slug, requestId: "large-structured-source", source: JSON.stringify({ cards }) },
+        },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result.content));
+    assert.equal(result.structuredContent.cardIds.length, cards.length);
 });

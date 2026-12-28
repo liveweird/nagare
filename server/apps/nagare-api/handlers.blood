@@ -15,6 +15,7 @@ priv struct ActiveBoardResponse { cards: Vec<CardResponse>, lanes: Vec<str> }
 @derive(std.Json)
 priv struct CardCreateRequest {
     title: str,
+    @std.Json(rename: "externalId") external_id: Option<str>,
     lane: Option<str>,
     description: Option<str>,
     tags: Option<Vec<str>>,
@@ -106,6 +107,7 @@ priv struct RelationshipRequest {
     @std.Json(rename: "expectedVersion") expected_version: i64,
     action: str,
     @std.Json(rename: "relatedCardId") related_card_id: Option<str>,
+    blocking: Option<bool>,
 }
 
 @derive(std.Json)
@@ -204,8 +206,8 @@ pub fn get_board(principal: Principal, req: http.Request) -> http.Response needs
 }
 
 pub fn get_archive(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
-    if principal.actor != .Owner { return forbidden("Only the owner can view archived cards") }
     let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(rows) = archived_cards(project)? else { return not_found("No such project") }
     cards_json(rows)
 }
@@ -261,9 +263,11 @@ pub fn create_card(principal: Principal, req: http.Request) -> http.Response nee
     let .Some(lane) = clean_single_line(lane_given, 80) else { return bad_request("The lane must contain 1 to 80 characters on one line") }
     let .Some(description) = clean_optional_message(body.description ?? "", 4000) else { return bad_request("The description must contain at most 4000 characters") }
     let .Some(tags) = clean_tags(body.tags ?? []) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
-    match add_card(project, title, lane, CardDetails { description, tags }, principal.actor, now_ms())? {
+    if body.external_id is .Some(value) && !valid_external_id(value) { return bad_request("externalId must contain 1 to 200 characters on one line without surrounding whitespace") }
+    match add_card(project, title, lane, CardDetails { description, tags }, body.external_id, principal.actor, now_ms())? {
         .Added(row) => card_json(201, row),
         .ProjectMissing => not_found("No such project"),
+        .ExternalIdTaken => conflict("external-id-taken", "A card in this project already uses this external ID"),
     }
 }
 
@@ -347,32 +351,30 @@ pub fn list_comments_handler(principal: Principal, req: http.Request) -> http.Re
     }
 }
 
-pub fn archive_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    if principal.actor != .Owner { return forbidden("Only the owner can archive cards") }
-    archive_change_handler(req, true)?
+pub fn archive_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    archive_change_handler(principal, req, true)?
 }
 
-pub fn restore_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    if principal.actor != .Owner { return forbidden("Only the owner can restore cards") }
-    archive_change_handler(req, false)?
+pub fn restore_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    archive_change_handler(principal, req, false)?
 }
 
-priv fn archive_change_handler(req: http.Request, archive: bool) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn archive_change_handler(principal: Principal, req: http.Request, archive: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
     let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
     let .Some(body) = json_body<ExpectedVersionRequest>(req) else { return bad_request("The body must contain expectedVersion") }
     if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
     let outcome = if archive {
-        archive_card(project, id, body.expected_version, now_ms())?
+        archive_card(project, id, body.expected_version, principal.actor)?
     } else {
-        restore_card(project, id, body.expected_version, now_ms())?
+        restore_card(project, id, body.expected_version, principal.actor)?
     }
     match outcome {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
         .Stale => conflict("stale-card", "The card changed since it was read"),
-        .NotDone => conflict("card-not-done", "Only a Done card can be archived"),
         .AttentionOpen => conflict("attention-open", "A card with an open attention request cannot be archived"),
         .AlreadyArchived => conflict("card-already-archived", "The card is already archived"),
         .NotArchived => conflict("card-not-archived", "The card is not archived"),
@@ -518,7 +520,8 @@ pub fn relationship_handler(principal: Principal, req: http.Request) -> http.Res
         .None => .None,
     }
     if body.action != "clear_parent" && related is .None { return bad_request("relatedCardId is required") }
-    match change_relationship(project, id, body.expected_version, body.action, related, principal.actor)? {
+    if body.action != "add_prerequisite" && body.blocking is .Some { return bad_request("blocking is only valid for add_prerequisite") }
+    match change_relationship(project, id, body.expected_version, body.action, related, body.blocking, principal.actor)? {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),

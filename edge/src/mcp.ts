@@ -1,7 +1,7 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { BackendClient, BackendError } from "./backend.js";
-import { cardStatuses, type Card } from "./domain.js";
+import { cardStatuses, type Card, type StructuredCardInput } from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
 
 const projectSchema = z.object({ slug: z.string(), name: z.string() });
@@ -12,6 +12,12 @@ const attentionSchema = z.object({
 });
 const titleSchema = z.string().min(1).max(200);
 const laneSchema = z.string().min(1).max(80);
+const externalIdSchema = z.string().refine(value => {
+  return value.trim() === value
+    && codePointCount(value) >= 1
+    && codePointCount(value) <= 200
+    && !Array.from(value).some(character => character < " " || character === "\u007f");
+}, "External IDs must contain 1 to 200 visible characters on one line without surrounding whitespace");
 const cardIdSchema = z.string().min(1).max(200).refine(value => {
   return value.trim() === value
     && !Array.from(value).some(character => character < " " || character === "\u007f");
@@ -41,6 +47,7 @@ const relatedCardSchema = z.object({
   title: z.string().min(1),
   status: z.enum(cardStatuses),
   archived: z.boolean(),
+  blocking: z.boolean().optional(),
 });
 const checklistTextSchema = z.string().refine(value => {
   const trimmed = value.trim();
@@ -57,6 +64,10 @@ const markdownSourceSchema = z.string().refine(
   value => Buffer.byteLength(value, "utf8") <= 16_384,
   "Markdown source must be at most 16384 UTF-8 bytes",
 );
+const structuredSourceSchema = z.string().refine(
+  value => Buffer.byteLength(value, "utf8") <= 2_097_152,
+  "Structured JSON source must be at most 2 MiB",
+);
 const markdownCandidateSchema = z.object({
   line: z.number().int().min(1).max(500),
   title: z.string().min(1),
@@ -70,6 +81,7 @@ const commentSchema = z.object({
 });
 const cardSchema = z.object({
   id: z.string(),
+  externalId: externalIdSchema.nullable().optional(),
   title: z.string(),
   lane: z.string(),
   description: z.string(),
@@ -87,7 +99,33 @@ const cardSchema = z.object({
   children: z.array(relatedCardSchema),
   prerequisites: z.array(relatedCardSchema),
   dependents: z.array(relatedCardSchema),
-  checklist: z.array(z.object({ id: eventCursorSchema, text: z.string(), checked: z.boolean() })),
+  checklist: z.array(z.object({ id: eventCursorSchema, text: z.string(), checked: z.boolean(), depth: z.number().int().nonnegative().optional() })),
+});
+interface StructuredChecklistItem {
+  text: string;
+  checked?: boolean | undefined;
+  depth?: number | undefined;
+  children?: StructuredChecklistItem[] | undefined;
+}
+const structuredChecklistItemSchema: z.ZodType<StructuredChecklistItem> = z.lazy(() => z.object({
+  text: checklistTextSchema,
+  checked: z.boolean().optional(),
+  depth: z.number().int().min(0).max(8).optional(),
+  children: z.array(structuredChecklistItemSchema).optional(),
+}));
+const structuredCardSchema = z.object({
+  ref: externalIdSchema,
+  title: titleSchema,
+  lane: laneSchema.optional(),
+  description: descriptionSchema.optional(),
+  tags: tagsSchema.optional(),
+  status: z.enum(cardStatuses).optional(),
+  completed: z.boolean().optional(),
+  externalId: externalIdSchema.nullable().optional(),
+  archived: z.boolean().optional(),
+  parentRef: externalIdSchema.nullable().optional(),
+  prerequisites: z.array(z.object({ ref: externalIdSchema, blocking: z.boolean().optional() })).optional(),
+  checklist: z.array(structuredChecklistItemSchema).optional(),
 });
 const laneLayoutSchema = z.object({
   lanes: z.array(laneSchema),
@@ -154,7 +192,7 @@ export function createNagareMcpHandler(
 
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
-    { name: "nagare", version: "0.3.0" },
+    { name: "nagare", version: "0.4.0" },
     { maxToolInputElements: 4_096 },
   );
 
@@ -185,6 +223,30 @@ function buildServer(backend: BackendClient): McpServer {
       const board = await backend.getBoard(project);
       return { cards: status === undefined ? board.cards : board.cards.filter(card => card.status === status) };
     }),
+  );
+
+  server.registerTool(
+    "list_archived_cards",
+    {
+      title: "List archived cards",
+      description: "Read archived project cards in descending archival order.",
+      inputSchema: z.object({ project: z.string().min(1).describe("Project slug") }),
+      outputSchema: z.object({ cards: z.array(cardSchema), lanes: z.array(laneSchema).optional() }),
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project }) => toolResult(() => backend.listArchivedCards(project)),
+  );
+
+  server.registerTool(
+    "export_project",
+    {
+      title: "Export a project",
+      description: "Read the complete project content including lanes, cards, and activity.",
+      inputSchema: z.object({ project: z.string().min(1).describe("Project slug") }),
+      outputSchema: z.looseObject({ formatVersion: z.literal(1), project: z.unknown(), lanes: z.unknown(), cards: z.unknown(), activity: z.unknown() }),
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project }) => toolResult(() => backend.exportProject(project)),
   );
 
   server.registerTool(
@@ -239,6 +301,18 @@ function buildServer(backend: BackendClient): McpServer {
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     async ({ project, cardId }) => toolResult(() => backend.getCard(project, cardId)),
+  );
+
+  server.registerTool(
+    "get_card_by_external_id",
+    {
+      title: "Get a card by external ID",
+      description: "Find an active or archived card by its exact project-scoped external ID.",
+      inputSchema: z.object({ project: z.string().min(1).describe("Project slug"), externalId: externalIdSchema }),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project, externalId }) => toolResult(() => backend.getCardByExternalId(project, externalId)),
   );
 
   server.registerTool(
@@ -325,15 +399,17 @@ function buildServer(backend: BackendClient): McpServer {
         lane: z.string().min(1).max(80).optional(),
         description: descriptionSchema.optional(),
         tags: tagsSchema.optional(),
+        externalId: externalIdSchema.optional(),
       }),
       outputSchema: cardSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ project, title, lane, description, tags }) => toolResult(() => backend.createCard(project, {
+    async ({ project, title, lane, description, tags, externalId }) => toolResult(() => backend.createCard(project, {
       title,
       ...(lane === undefined ? {} : { lane }),
       ...(description === undefined ? {} : { description }),
       ...(tags === undefined ? {} : { tags: tags.map(tag => tag.trim()) }),
+      ...(externalId === undefined ? {} : { externalId }),
     })),
   );
 
@@ -374,22 +450,24 @@ function buildServer(backend: BackendClient): McpServer {
     "update_card_relationships",
     {
       title: "Update card relationships",
-      description: "Set or clear a card’s single parent, or add or remove a prerequisite. To link a child, set its parent. Unfinished prerequisites block starting, releasing, and completing a card.",
+      description: "Set or clear a card’s single parent, or add or remove a prerequisite. A prerequisite blocks workflow moves by default; supply blocking on add_prerequisite to set or change that flag.",
       inputSchema: z.object({
         ...cardMutationScope,
         action: z.enum(["set_parent", "clear_parent", "add_prerequisite", "remove_prerequisite"]),
         relatedCardId: cardIdSchema.optional().describe("Required except when clearing the parent"),
+        blocking: z.boolean().optional().describe("For add_prerequisite only; omission preserves an existing flag"),
       }).refine(
-        ({ action, relatedCardId }) => action === "clear_parent" ? relatedCardId === undefined : relatedCardId !== undefined,
-        "Supply relatedCardId for every action except clear_parent",
+        ({ action, relatedCardId, blocking }) => (action === "clear_parent" ? relatedCardId === undefined : relatedCardId !== undefined)
+          && (blocking === undefined || action === "add_prerequisite"),
+        "Supply relatedCardId except when clearing the parent, and blocking only for add_prerequisite",
       ),
       outputSchema: cardSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
-    async ({ project, cardId, expectedVersion, action, relatedCardId }) => toolResult(
+    async ({ project, cardId, expectedVersion, action, relatedCardId, blocking }) => toolResult(
       () => backend.updateCardRelationships(project, cardId, action === "clear_parent"
         ? { expectedVersion, action }
-        : { expectedVersion, action, relatedCardId: relatedCardId! }),
+        : { expectedVersion, action, relatedCardId: relatedCardId!, ...(blocking === undefined ? {} : { blocking }) }),
     ),
   );
 
@@ -456,6 +534,54 @@ function buildServer(backend: BackendClient): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
     async ({ project, ...input }) => toolResult(() => backend.importMarkdown(project, input)),
+  );
+
+  server.registerTool(
+    "import_structured_cards",
+    {
+      title: "Import structured cards",
+      description: "Create up to 500 project cards with relationships. Supply cards directly, or use source for a JSON array or export_project JSON when a large batch exceeds the MCP 4096-element input limit. Source is limited to 2 MiB. References identify cards within this request; retry the same request ID and payload safely.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        requestId: requestIdSchema,
+        cards: z.array(structuredCardSchema).min(1).max(500).optional(),
+        source: structuredSourceSchema.optional(),
+      }).refine(({ cards, source }) => (cards === undefined) !== (source === undefined), "Supply exactly one of cards or source"),
+      outputSchema: z.object({ requestId: requestIdSchema, cardIds: z.array(cardIdSchema) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, requestId, cards, source }) => toolResult(() => backend.importStructuredCards(project, {
+      requestId,
+      cards: (cards ?? parseStructuredSource(source!)).map(card => ({
+        ...card,
+        ...(card.tags === undefined ? {} : { tags: card.tags.map(tag => tag.trim()) }),
+        ...(card.checklist === undefined ? {} : { checklist: flattenChecklist(card.checklist) }),
+      } as StructuredCardInput)),
+    })),
+  );
+
+  server.registerTool(
+    "archive_card",
+    {
+      title: "Archive a card",
+      description: "Archive a project card with resolved attention using its current version.",
+      inputSchema: z.object(cardMutationScope),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion }) => toolResult(() => backend.archiveCard(project, cardId, { expectedVersion })),
+  );
+
+  server.registerTool(
+    "restore_card",
+    {
+      title: "Restore a card",
+      description: "Restore an archived card to its saved workflow position using its current version.",
+      inputSchema: z.object(cardMutationScope),
+      outputSchema: cardSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ project, cardId, expectedVersion }) => toolResult(() => backend.restoreCard(project, cardId, { expectedVersion })),
   );
 
   server.registerTool(
@@ -694,6 +820,30 @@ function apiErrorDetail(error: unknown): string {
 
 export function isCard(value: unknown): value is Card {
   return cardSchema.safeParse(value).success;
+}
+
+function flattenChecklist(items: StructuredChecklistItem[]): NonNullable<StructuredCardInput["checklist"]> {
+  const flattened: NonNullable<StructuredCardInput["checklist"]> = [];
+  const visit = (item: StructuredChecklistItem, depth: number): void => {
+    const itemDepth = item.depth ?? depth;
+    flattened.push({ text: item.text.trim(), ...(item.checked === undefined ? {} : { checked: item.checked }), depth: itemDepth });
+    for (const child of item.children ?? []) visit(child, itemDepth + 1);
+  };
+  for (const item of items) visit(item, 0);
+  return flattened;
+}
+
+function parseStructuredSource(source: string): z.output<typeof structuredCardSchema>[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source) as unknown;
+  } catch {
+    throw new Error("Structured source must be valid JSON");
+  }
+  const cards = parsed !== null && typeof parsed === "object" && "cards" in parsed ? parsed.cards : parsed;
+  const result = z.array(structuredCardSchema).min(1).max(500).safeParse(cards);
+  if (!result.success) throw new Error("Structured source must contain 1 to 500 valid cards");
+  return result.data;
 }
 
 function codePointCount(value: string): number {

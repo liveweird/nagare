@@ -51,6 +51,7 @@ pub struct CardReference {
     pub title: str,
     pub status: str,
     pub archived: bool,
+    pub blocking: bool,
 }
 
 @derive(std.Json)
@@ -58,11 +59,13 @@ pub struct ChecklistItem {
     pub id: str,
     pub text: str,
     pub checked: bool,
+    pub depth: i64,
 }
 
 @derive(std.Json)
 pub struct CardResponse {
     pub id: str,
+    @std.Json(rename: "externalId") pub external_id: Option<str>,
     pub title: str,
     pub lane: str,
     pub description: str,
@@ -121,6 +124,7 @@ pub struct AgentTokenRow {
 @derive(sql.Row)
 pub struct CardRow {
     pub id: i64,
+    pub external_id: Option<str>,
     pub title: str,
     pub lane: str,
     pub description: str,
@@ -184,7 +188,7 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
         .None => .None,
     }
     .Some(CardResponse {
-        id: "${row.id}", title: row.title.clone(), lane: row.lane.clone(),
+        id: "${row.id}", external_id: row.external_id.clone(), title: row.title.clone(), lane: row.lane.clone(),
         description: row.description.clone(), tags,
         status: row.status.clone(),
         rank: row.rank, version: row.version, comment_count: row.comment_count, archived_at: row.archived_at.clone(),
@@ -208,11 +212,10 @@ pub fn may_move(actor: Actor, from: str, to: str) -> bool {
 }
 
 @derive(Copy, Eq, Show)
-pub enum ArchiveEligibility { Eligible, AlreadyArchived, NotDone, AttentionOpen }
+pub enum ArchiveEligibility { Eligible, AlreadyArchived, AttentionOpen }
 
-priv fn archive_eligibility(status: str, has_open_attention: bool, is_archived: bool) -> ArchiveEligibility {
+priv fn archive_eligibility(has_open_attention: bool, is_archived: bool) -> ArchiveEligibility {
     if is_archived { return .AlreadyArchived }
-    if status != "done" { return .NotDone }
     if has_open_attention { return .AttentionOpen }
     .Eligible
 }

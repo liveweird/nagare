@@ -37,6 +37,13 @@ pub fn valid_request_id(value: str) -> bool {
     true
 }
 
+pub fn valid_external_id(value: str) -> bool {
+    match clean_single_line(value, 200) {
+        .Some(cleaned) => cleaned == value,
+        .None => false,
+    }
+}
+
 pub fn clean_single_line(value: str, max_chars: u64) -> Option<str> {
     let text = std.text.trim(value).clone()
     if text.len() == 0 { return .None }

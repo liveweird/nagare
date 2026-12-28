@@ -18,9 +18,9 @@ Owners and agents can edit a card’s title, lane, description, and tags in an a
 
 Open a card’s Relationships section to set its parent, link an existing card as a subtask, or add a prerequisite. A card has at most one parent and can have several prerequisites. The links show card titles and statuses in both directions. Board cards show relationship counts and call out unfinished prerequisites. New relationships connect active cards in the same project, and each relationship type rejects cycles.
 
-All direct prerequisites must be Done before an owner or agent can move a card into In Progress, Releasing, or Done. An archived Done card still satisfies its prerequisite. Reopening a prerequisite makes the waiting state visible again and leaves dependent cards in their current status.
+Blocking prerequisites must be Done before a card can move into In Progress, Releasing, or Done. Mark a prerequisite Advisory to keep the link visible without restricting transitions. An archived Done card still satisfies its prerequisite. Archiving an unfinished prerequisite leaves it unfinished.
 
-An active card can have a checklist of up to 100 items. Owners and agents can add, rename, check, uncheck, and remove items. Checklist progress appears on the board. A checklist and its parent or child links are independent of workflow status. MCP exposes the same data in `get_card` and `list_cards`, and accepts versioned changes through `update_card_relationships` and `update_card_checklist`.
+An active card can have a checklist of up to 100 items. Structured import can initialize a nested checklist. Removing a parent checklist item promotes its descendants one level. Owners and agents can add, rename, check, uncheck, and remove items. Checklist progress appears on the board. A checklist and its parent or child links are independent of workflow status. MCP exposes the same data in `get_card` and `list_cards`, and accepts versioned changes through `update_card_relationships` and `update_card_checklist`.
 
 ## Status and feedback
 
@@ -30,7 +30,7 @@ While a blocking feedback request is open, only the owner can change the card’
 
 ## Card and lane workflows
 
-To merge two cards, choose the card to keep and resolve any open question on the source first. If an active card depends on an unfinished source, complete the source or change the prerequisite before merging. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, answers, relationships, and checklist. The owner can restore that source independently.
+To merge two cards, choose the card to keep and resolve any open question on the source first. If an active card has an unfinished blocking prerequisite on the source, complete the source or change the prerequisite before merging. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, answers, relationships, and checklist. The owner or a scoped agent can restore that source independently.
 
 Splitting keeps the original card and creates the smaller tasks in New. Children use the original lane by default. You can supply a remaining description for the original. Card operations use the current versions and apply together, so retrying with stale versions returns a conflict.
 
@@ -54,7 +54,21 @@ Owners and agents can add plain-text comments to cards in accessible projects. E
 
 ## Archive
 
-The owner can archive a Done card once its attention request is resolved. Archived cards are read-only and appear in the project’s archive. Their details, comments, and prior answer remain available. Restoring a card returns it to its saved rank in its original status and shifts other active cards when that position is occupied.
+Archive an individual card from its details at any status once its attention request is resolved. An agent can use `list_archived_cards`, `archive_card`, and `restore_card` in its project. Archived cards are read-only and appear in the project’s archive. Their details, comments, and prior answer remain available. Restoring a card returns it to its saved rank in its original status and shifts other active cards when that position is occupied.
+
+## External IDs
+
+Provide an optional `externalId` when creating or importing a card, such as `github:example/repo#42`. It is case-sensitive, unique across active and archived cards in that project, and retains its exact value for the card’s lifetime. Find an active card by its exact external ID in Project tools. Use `get_card_by_external_id` over MCP to find an active or archived card.
+
+## Project export and structured import
+
+Use **Export JSON** on a project board or `export_project` over MCP to get the complete project content in a versioned JSON file. It includes lane order, active and archived cards, timestamps, relationships, checklists, comments, attention history, and project activity. Credentials and operational receipts are excluded.
+
+Use **Import JSON** on a board to preview and import a document with a `cards` array. Use `import_structured_cards` over MCP. Each card needs a unique document-local `ref` and a `title`. Use `parentRef` and `prerequisites: [{ "ref": "another-card", "blocking": false }]` to link cards in the same batch, including references to later entries. Prerequisites default to blocking. Supply an existing workflow `status`, or use `completed: true` to initialize a card as Done. Structured imports can initialize any status in an accessible project. Later transitions follow the regular workflow.
+
+Import supports descriptions, tags, lanes, external IDs, archived cards, and checklists with checked values and nesting. Browser and MCP input also accept checklist items with `children`. The HTTP format uses a flat array in preorder with a `depth` for each item. Batches are atomic and accept up to 500 cards, 5,000 prerequisite links, and 100 checklist items per card within a 1 MiB card request. For larger MCP batches, pass the JSON as `source` to avoid the tool’s structured argument limit. A retry with the same request ID and card data returns the original receipt.
+
+Import recreates cards and their relationships from an export’s `cards` array. Project history in the export remains available for reference. Import initializes new card IDs, timestamps, and activity.
 
 ## Markdown import
 

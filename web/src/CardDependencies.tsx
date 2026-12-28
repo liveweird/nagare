@@ -58,6 +58,7 @@ function RelationshipPicker({ label, choices, busy, onSave }: {
 
 export function CardDependencies({ api, project, card, board, archived, onOpen, onUpdated, onBoardChanged }: Props) {
   const [newItem, setNewItem] = useState("");
+  const [blockingLink, setBlockingLink] = useState(true);
   const [editingItem, setEditingItem] = useState<string | null>(null);
   const [itemText, setItemText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -65,8 +66,7 @@ export function CardDependencies({ api, project, card, board, archived, onOpen, 
   const active = new Map(board.cards.filter((candidate) => !candidate.archivedAt).map((candidate) => [candidate.id, candidate]));
   const choices = [...active.values()].filter((candidate) => candidate.id !== card.id).sort((a, b) => a.title.localeCompare(b.title));
   const { parent, children = [], prerequisites = [], dependents = [], checklist = [] } = card;
-  const prerequisiteChoices = choices.filter((candidate) => !prerequisites.some((link) => link.id === candidate.id));
-  const blockedCount = prerequisites.filter((item) => item.status !== "done").length;
+  const blockedCount = prerequisites.filter((item) => item.blocking !== false && item.status !== "done").length;
 
   const change = async (section: "relationships" | "checklist", operation: () => Promise<Card>) => {
     if (busy) return;
@@ -85,9 +85,9 @@ export function CardDependencies({ api, project, card, board, archived, onOpen, 
     }
   };
 
-  const relationship = (subject: Card, action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite", relatedCardId?: string) =>
+  const relationship = (subject: Card, action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite", relatedCardId?: string, blocking?: boolean) =>
     change("relationships", () => api.changeRelationship(project, subject.id, {
-      expectedVersion: subject.version, action, ...(relatedCardId ? { relatedCardId } : {}),
+      expectedVersion: subject.version, action, ...(relatedCardId ? { relatedCardId } : {}), ...(blocking !== undefined ? { blocking } : {}),
     }));
 
   const checklistChange = (action: "add" | "rename" | "set_checked" | "remove", item?: ChecklistItem, text?: string, checked?: boolean) =>
@@ -153,13 +153,22 @@ export function CardDependencies({ api, project, card, board, archived, onOpen, 
           <h4>Prerequisites <span>{prerequisites.length}</span></h4>
           {prerequisites.length ? (
             <ul>{prerequisites.map((item) => <LinkRow key={item.id} item={item} active={active.get(item.id)}
-              onOpen={onOpen} action={!archived && (
-                <button type="button" disabled={busy} aria-label={`Remove prerequisite ${item.title}`}
-                  onClick={() => void relationship(card, "remove_prerequisite", item.id)}>Remove</button>
-              )} />)}</ul>
+              onOpen={onOpen} action={<div className="dependency-link-actions">
+                <small>{item.blocking === false ? "Advisory" : "Blocking"}</small>
+                {!archived && <>
+                  <button type="button" disabled={busy} aria-label={`Make ${item.title} ${item.blocking === false ? "blocking" : "advisory"}`}
+                    onClick={() => void relationship(card, "add_prerequisite", item.id, item.blocking === false)}>{item.blocking === false ? "Make blocking" : "Make advisory"}</button>
+                  <button type="button" disabled={busy} aria-label={`Remove prerequisite ${item.title}`}
+                    onClick={() => void relationship(card, "remove_prerequisite", item.id)}>Remove</button>
+                </>}
+              </div>} />)}</ul>
           ) : <p className="empty-copy">No prerequisites.</p>}
-          {!archived && <RelationshipPicker label="Add prerequisite" busy={busy} choices={prerequisiteChoices}
-            onSave={(id) => relationship(card, "add_prerequisite", id)} />}
+          {!archived && <><label className="dependency-mode">Link mode
+            <select value={blockingLink ? "blocking" : "advisory"} onChange={(event) => setBlockingLink(event.currentTarget.value === "blocking")}>
+              <option value="blocking">Blocking</option><option value="advisory">Advisory</option>
+            </select>
+          </label><RelationshipPicker label="Add prerequisite" busy={busy} choices={choices.filter((candidate) => !prerequisites.some((link) => link.id === candidate.id))}
+            onSave={(id) => relationship(card, "add_prerequisite", id, blockingLink)} /></>}
         </div>
         <div className="dependency-group">
           <h4>Required by <span>{dependents.length}</span></h4>
@@ -173,7 +182,7 @@ export function CardDependencies({ api, project, card, board, archived, onOpen, 
         {error?.section === "checklist" && <p className="form-error" role="alert">{error.message}</p>}
         {checklist.length ? (
           <ul>{checklist.map((item) => (
-            <li key={item.id}>
+            <li key={item.id} className="checklist-item" style={{ paddingInlineStart: `${Math.min(Math.max(item.depth ?? 0, 0), 8) * 12}px` }}>
               <label className="checklist-row">
                 <input type="checkbox" checked={item.checked} disabled={archived} aria-disabled={busy || undefined}
                   onChange={(event) => void checklistChange("set_checked", item, undefined, event.currentTarget.checked)} />

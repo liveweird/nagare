@@ -27,16 +27,19 @@ export interface CardReference {
   title: string;
   status: Status;
   archived: boolean;
+  blocking?: boolean;
 }
 
 export interface ChecklistItem {
   id: string;
   text: string;
   checked: boolean;
+  depth?: number;
 }
 
 export interface Card {
   id: string;
+  externalId?: string | null;
   title: string;
   lane: string;
   status: Status;
@@ -55,6 +58,21 @@ export interface Card {
   prerequisites?: CardReference[];
   dependents?: CardReference[];
   checklist?: ChecklistItem[];
+}
+
+export interface StructuredImportCard {
+  ref: string;
+  title: string;
+  lane?: string;
+  description?: string;
+  tags?: string[];
+  status?: Status;
+  completed?: boolean;
+  externalId?: string | null;
+  archived?: boolean;
+  parentRef?: string;
+  prerequisites?: { ref: string; blocking?: boolean }[];
+  checklist?: { text: string; checked?: boolean; depth?: number }[];
 }
 
 export interface CardComment {

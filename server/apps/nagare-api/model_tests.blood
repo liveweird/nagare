@@ -18,11 +18,10 @@ test "the owner accepts new cards and agents can move accepted work" {
     assert !may_move(.Owner, "new", "unknown")
 }
 
-test "only active done cards without open attention can be archived" {
-    assert archive_eligibility("done", false, false) == .Eligible
-    assert archive_eligibility("done", true, false) == .AttentionOpen
-    assert archive_eligibility("ready", false, false) == .NotDone
-    assert archive_eligibility("done", false, true) == .AlreadyArchived
+test "only active cards without open attention can be archived" {
+    assert archive_eligibility(false, false) == .Eligible
+    assert archive_eligibility(true, false) == .AttentionOpen
+    assert archive_eligibility(false, true) == .AlreadyArchived
 }
 
 test "minted agent credentials have one strict external form" {

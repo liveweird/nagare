@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { connectMcp } from "./mcp-client.mjs";
 
@@ -563,4 +564,43 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await expect(dialog.getByText("Delivery → Timing (1 card)", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Close project tools", exact: true }).click();
     await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
+});
+
+test("the owner imports structured cards and downloads their project at laptop width", async ({ page }) => {
+    const title = "Portable board import";
+    await openOwnerBoard(page);
+    await page.getByRole("navigation", { name: "Nagare navigation" }).getByRole("button", { name: project, exact: true }).click();
+    await page.getByRole("button", { name: "Import JSON", exact: true }).click();
+    const document = { cards: [{
+        ref: "portable-board-import", title, lane: "Transfer", status: "ready",
+        externalId: "test:portable-board", description: "Preserved from JSON.", tags: ["transfer"],
+        checklist: [{ text: "Parent checklist", children: [{ text: "Nested checklist", checked: true }] }],
+    }] };
+    await page.getByLabel("Or paste JSON with a cards array").fill(JSON.stringify(document));
+    await page.getByRole("button", { name: "Preview JSON" }).click();
+    await expect(page.getByRole("list", { name: "JSON import candidates" })).toContainText("Ready");
+    await page.getByRole("button", { name: "Import 1 card" }).click();
+    await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+    const details = page.getByRole("complementary", { name: `Card details: ${title}` });
+    await expect(details.getByText("Preserved from JSON.")).toBeVisible();
+    await expect(details.getByRole("checkbox", { name: "Nested checklist" })).toBeChecked();
+    await expect(details.getByText(/External ID: test:portable-board/)).toBeVisible();
+
+    await details.getByRole("button", { name: "Close card details" }).click();
+    const [download, exportResponse] = await Promise.all([
+        page.waitForEvent("download", { timeout: 5000 }),
+        page.waitForResponse((response) => response.url().endsWith("/export"), { timeout: 5000 }),
+        page.getByRole("button", { name: "Export JSON" }).click(),
+    ]);
+    expect(exportResponse.status()).toBe(200);
+    expect(download.suggestedFilename()).toBe(`${project}-export.json`);
+    const exported = JSON.parse(await readFile(await download.path(), "utf8"));
+    expect(exported.cards.find((card) => card.externalId === "test:portable-board").checklist[1].depth).toBe(1);
+
+    await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+    await details.getByRole("button", { name: "Archive card" }).click();
+    await page.getByRole("button", { name: "Archive", exact: true }).click();
+    await page.getByRole("button", { name: `Open archived ${title}` }).click();
+    await page.getByRole("button", { name: "Restore card" }).click();
+    await expect(page.getByRole("button", { name: `Open archived ${title}` })).toHaveCount(0);
 });

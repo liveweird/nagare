@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 (2026-12-28)
+
+### Added
+
+- Archive and restore individual cards from the board or MCP. Archiving preserves the card’s workflow status and requires any open attention request to be resolved.
+- Mark a prerequisite as advisory to keep the relationship visible without blocking workflow transitions.
+- Download a complete project JSON export with active and archived cards, lane order, comments, attention history, and activity.
+- Assign an immutable external ID when creating or importing a card. Find it by exact match within its project.
+- Import structured JSON with descriptions, tags, workflow statuses, archived and completed cards, nested checklists, parent links, and prerequisites. An import recreates cards and relationships from an export. The export also retains project history for reference.
+
+### Upgrading from 0.3.0
+
+Back up the database, then run `make up` from the new checkout to apply the forward migration. Reconnect MCP clients to discover the new tools.
+
 ## 0.3.0 (2026-12-28)
 
 ### Added
