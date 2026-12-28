@@ -43,4 +43,14 @@ Use `update_card_details` with the current version to update the description and
 - `make logs` shows the local stack logs.
 - The [OpenAPI contract](openapi/nagare.yaml) describes the HTTP interface. See the [workflow notes](docs/workflow.md) for pilot boundaries and live updates.
 
+`make check` normally lets Docker choose the isolated stack's network subnets. If those address pools are exhausted, choose two unused subnets and set `NAGARE_CHECK_LOCAL_SUBNET` and `NAGARE_CHECK_PRIVATE_SUBNET` together.
+
+```sh
+NAGARE_CHECK_LOCAL_SUBNET=10.221.90.0/28 \
+NAGARE_CHECK_PRIVATE_SUBNET=10.221.90.16/28 \
+make check
+```
+
+Replace the example subnets with ranges that are free on your machine. Both variables need a non-empty value to enable the override.
+
 Blood is pinned to 0.0.23 in the workspace and Docker toolchain. The installer in `docker/blood` is the unmodified upstream copy used by Aleph for that release, with its [MIT license](docker/blood/LICENSE). The Docker build verifies the installer checksum before running it. Upgrade the pin in both places and run the full gate together.
