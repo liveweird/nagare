@@ -280,7 +280,7 @@ test("archiving removes a card live and restoring returns its read-only history 
     await observer.close();
 });
 
-test("Markdown preview is read-only and confirmation updates another live board", async ({ page, context }) => {
+test("a Markdown file can be previewed, edited, and imported onto a live board", async ({ page, context }) => {
     const observer = await context.newPage();
     await Promise.all([openOwnerBoard(page), openOwnerBoard(observer)]);
     for (const tab of [page, observer]) await tab.getByRole("button", { name: project, exact: true }).click();
@@ -290,7 +290,10 @@ test("Markdown preview is read-only and confirmation updates another live board"
     const source = `# Documentation\n- [ ] ${first}\n- [x] Publish old help`;
     await page.getByRole("button", { name: "Import Markdown", exact: true }).click();
     const markdown = page.getByLabel("Markdown backlog", { exact: true });
-    await markdown.fill(source);
+    await page.getByLabel(/choose a Markdown file/i).setInputFiles({
+        name: "backlog.md", mimeType: "text/markdown", buffer: Buffer.from(source),
+    });
+    await expect(markdown).toHaveValue(source);
     await page.getByRole("button", { name: "Preview", exact: true }).click();
     await expect(page.getByText(first, { exact: true })).toBeVisible();
     await expect(observer.getByRole("button", { name: "Open " + first, exact: true })).toHaveCount(0);
@@ -309,6 +312,49 @@ test("Markdown preview is read-only and confirmation updates another live board"
     await expect(imported.getByRole("button", { name: "Open " + second, exact: true })).toBeVisible({ timeout: 4_000 });
     await expect(observer.getByRole("button", { name: "Open Publish old help", exact: true })).toHaveCount(0);
     await observer.close();
+});
+
+test("relationship and checklist controls update card details and the compact board", async ({ page, request }) => {
+    const make = async (title, lane) => {
+        const response = await request.post(cardsUrl, { headers: ownerHeaders, data: { title, lane } });
+        expect(response.status()).toBe(201);
+        return response.json();
+    };
+    const parent = await make("Coordinate the browser release", "Planning");
+    const prerequisite = await make("Provision a release environment", "Infrastructure");
+    const child = await make("Validate the release environment", "Quality");
+    await openOwnerBoard(page);
+    await page.getByRole("button", { name: project, exact: true }).click();
+    const tile = page.locator("article.board-card").filter({ has: page.getByRole("button", { name: `Open ${child.title}`, exact: true }) });
+    await tile.getByRole("button").click();
+    const details = page.getByRole("complementary", { name: `Card details: ${child.title}` });
+    await details.getByLabel("Set parent", { exact: true }).selectOption(parent.id);
+    await details.getByRole("button", { name: "Set parent", exact: true }).click();
+    await expect(tile.getByText(parent.title, { exact: false })).toBeVisible();
+    await details.getByLabel("Add prerequisite", { exact: true }).selectOption(prerequisite.id);
+    await details.getByRole("button", { name: "Add prerequisite", exact: true }).click();
+    await expect(tile.getByText(/Waiting on 1/)).toBeVisible();
+    await expect(details.getByRole("button", { name: prerequisite.title, exact: true })).toBeVisible();
+
+    await details.getByLabel("Add checklist item", { exact: true }).fill("Check the staging configuration");
+    await details.getByRole("button", { name: "Add item", exact: true }).click();
+    const checkbox = details.getByRole("checkbox", { name: "Check the staging configuration", exact: true });
+    await expect(checkbox).not.toBeChecked();
+    await checkbox.press("Space");
+    await expect(checkbox).toBeChecked();
+    await expect(tile.getByText("Checklist 1/1", { exact: true })).toBeVisible();
+    await checkbox.press("Space");
+    await expect(checkbox).not.toBeChecked();
+    await expect(tile.getByText("Checklist 0/1", { exact: true })).toBeVisible();
+
+    const done = await request.post(`${cardsUrl}/${prerequisite.id}/move`, {
+        headers: ownerHeaders, data: { status: "done", expectedVersion: prerequisite.version },
+    });
+    expect(done.status()).toBe(200);
+    await expect(tile.getByText("1 prerequisite done", { exact: true })).toBeVisible();
+    await details.getByRole("button", { name: parent.title, exact: true }).press("Enter");
+    const parentDetails = page.getByRole("complementary", { name: `Card details: ${parent.title}` });
+    await expect(parentDetails.getByRole("button", { name: child.title, exact: true })).toBeVisible();
 });
 
 test("appearance follows the system, supports overrides, and survives a reload", async ({ page, request }) => {

@@ -102,6 +102,22 @@ priv struct MergeResponse { card: CardResponse, source: CardResponse }
 priv struct SplitResponse { card: CardResponse, children: Vec<CardResponse> }
 
 @derive(std.Json)
+priv struct RelationshipRequest {
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+    action: str,
+    @std.Json(rename: "relatedCardId") related_card_id: Option<str>,
+}
+
+@derive(std.Json)
+priv struct ChecklistRequest {
+    @std.Json(rename: "expectedVersion") expected_version: i64,
+    action: str,
+    @std.Json(rename: "itemId") item_id: Option<str>,
+    text: Option<str>,
+    checked: Option<bool>,
+}
+
+@derive(std.Json)
 priv struct AttentionRequest {
     question: str,
     blocking: bool,
@@ -195,8 +211,8 @@ pub fn get_archive(principal: Principal, req: http.Request) -> http.Response nee
 }
 
 pub fn preview_markdown_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
-    if principal.actor != .Owner { return forbidden("Only the owner can import a backlog") }
     let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(body) = json_body<MarkdownPreviewRequest>(req) else { return bad_request("The body must contain source") }
     let parsed = match parse_markdown_import(body.source) {
         .Ok(value) => value,
@@ -207,8 +223,8 @@ pub fn preview_markdown_handler(principal: Principal, req: http.Request) -> http
 }
 
 pub fn confirm_markdown_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    if principal.actor != .Owner { return forbidden("Only the owner can import a backlog") }
     let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(body) = json_body<MarkdownConfirmRequest>(req) else { return bad_request("The body must contain source, expectedCandidates and requestId") }
     if !valid_request_id(body.request_id) { return bad_request("requestId is invalid") }
     let .None = import_source_error(body.source) else { return import_parse_error(import_source_error(body.source) ?? .InvalidSource) }
@@ -216,7 +232,7 @@ pub fn confirm_markdown_handler(principal: Principal, req: http.Request) -> http
         return bad_request("expectedCandidates must contain 1 to 50 candidates")
     }
     let request_id = body.request_id.clone()
-    match confirm_markdown_import(project, body.source, body.expected_candidates, body.request_id, now_ms())? {
+    match confirm_markdown_import(project, body.source, body.expected_candidates, body.request_id, principal.actor, now_ms())? {
         .Created(card_ids) => http.Response.json(201, MarkdownConfirmResponse { request_id, card_ids }),
         .Repeated(card_ids) => http.Response.json(200, MarkdownConfirmResponse { request_id, card_ids }),
         .ProjectMissing => not_found("No such project"),
@@ -443,6 +459,7 @@ pub fn merge_card_handler(principal: Principal, req: http.Request) -> http.Respo
         .SameCard => bad_request("sourceCardId must identify a different card"),
         .Stale => conflict("stale-card", "A card changed since it was read"),
         .SourceAttentionOpen => conflict("source-attention-open", "The source card has an unresolved attention request"),
+        .SourcePrerequisiteBlocked => conflict("source-prerequisite-blocked", "The incomplete source is a prerequisite of an active card"),
         .DescriptionTooLong => conflict("merged-description-too-long", "The merged description would exceed 4000 characters"),
         .TagsTooMany => conflict("merged-tags-too-many", "The merged tags would exceed 10 unique tags"),
         .Corrupt => http.Response.status_problem(500),
@@ -485,6 +502,69 @@ pub fn split_card_handler(principal: Principal, req: http.Request) -> http.Respo
     }
 }
 
+pub fn relationship_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<RelationshipRequest>(req) else { return bad_request("The body must contain expectedVersion and action") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    if body.action != "set_parent" && body.action != "clear_parent" && body.action != "add_prerequisite" && body.action != "remove_prerequisite" { return bad_request("The relationship action is invalid") }
+    if body.action == "clear_parent" && body.related_card_id is .Some(_) { return bad_request("clear_parent does not take relatedCardId") }
+    let related: Option<i64> = match body.related_card_id {
+        .Some(value) => {
+            let .Some(parsed) = positive_decimal_id(value) else { return bad_request("relatedCardId is invalid") }
+            .Some(parsed)
+        },
+        .None => .None,
+    }
+    if body.action != "clear_parent" && related is .None { return bad_request("relatedCardId is required") }
+    match change_relationship(project, id, body.expected_version, body.action, related, principal.actor)? {
+        .Changed(row) => card_json(200, row),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .RelatedMissing => not_found("No such active related card"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+        .Cycle => conflict("relationship-cycle", "The relationship would create a cycle"),
+    }
+}
+
+pub fn checklist_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    let .Some(body) = json_body<ChecklistRequest>(req) else { return bad_request("The body must contain expectedVersion and action") }
+    if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
+    if body.action != "add" && body.action != "rename" && body.action != "set_checked" && body.action != "remove" { return bad_request("The checklist action is invalid") }
+    if body.action == "add" && body.item_id is .Some(_) { return bad_request("add does not take itemId") }
+    if body.action != "add" && body.action != "rename" && body.text is .Some(_) { return bad_request("Only add and rename take text") }
+    if body.action != "set_checked" && body.checked is .Some(_) { return bad_request("Only set_checked takes checked") }
+    let item_id: Option<i64> = match body.item_id {
+        .Some(value) => {
+            let .Some(parsed) = positive_decimal_id(value) else { return bad_request("itemId is invalid") }
+            .Some(parsed)
+        },
+        .None => .None,
+    }
+    if body.action != "add" && item_id is .None { return bad_request("itemId is required") }
+    let item_text: Option<str> = match body.text {
+        .Some(value) => {
+            let .Some(cleaned) = clean_single_line(value, 200) else { return bad_request("Checklist text must contain 1 to 200 characters on one line") }
+            .Some(cleaned)
+        },
+        .None => .None,
+    }
+    if (body.action == "add" || body.action == "rename") && item_text is .None { return bad_request("text is required") }
+    if body.action == "set_checked" && body.checked is .None { return bad_request("checked is required") }
+    match change_checklist(project, id, body.expected_version, body.action, item_id, item_text, body.checked, principal.actor)? {
+        .Changed(row) => card_json(200, row),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such card"),
+        .ItemMissing => not_found("No such checklist item"),
+        .Stale => conflict("stale-card", "The card changed since it was read"),
+        .Limit => conflict("checklist-limit", "A card can have at most 100 checklist items"),
+    }
+}
+
 priv fn parse_before_card_id(value: Option<str>) -> Result<Option<i64>, ()> {
     match value {
         .Some(text) => {
@@ -509,6 +589,7 @@ priv fn move_response(outcome: MoveCard) -> http.Response {
         .WrongStatus => conflict("unexpected-card-status", "The card is not in the expected status"),
         .AcceptanceRequired => forbidden("Only the owner can move a card out of New or into Accepted"),
         .FeedbackBlocked => conflict("owner-feedback-required", "The card has a blocking question for the owner"),
+        .PrerequisiteBlocked => conflict("prerequisite-incomplete", "Complete the card's prerequisites before moving it into this status"),
     }
 }
 

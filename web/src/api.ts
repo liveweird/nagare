@@ -134,6 +134,20 @@ export class NagareApi {
     });
   }
 
+  changeRelationship(project: string, cardId: string, input: { expectedVersion: number; action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId?: string }): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/relationships`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  changeChecklist(project: string, cardId: string, input: { expectedVersion: number; action: "add" | "rename" | "set_checked" | "remove"; itemId?: string; text?: string; checked?: boolean }): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/checklist`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
   mergeCard(project: string, cardId: string, input: { expectedVersion: number; sourceCardId: string; sourceExpectedVersion: number; description?: string; tags?: string[] }): Promise<{ card: Card; source: Card }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/merge`, {
       method: "POST",

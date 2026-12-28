@@ -53,6 +53,8 @@ priv fn dispatch(route: RouteSpec, req: http.Request, owner_token: str, agent_to
         .ReorderCard => reorder_card_handler(principal, req)?,
         .MergeCards => merge_card_handler(principal, req)?,
         .SplitCard => split_card_handler(principal, req)?,
+        .ChangeRelationship => relationship_handler(principal, req)?,
+        .ChangeChecklist => checklist_handler(principal, req)?,
         .RequestAttention => request_attention_handler(principal, req)?,
         .ResolveAttention => resolve_attention_handler(principal, req)?,
     }

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-28)
+
+### Added
+
+- Link prerequisites, parents, and subtasks from the browser or MCP. Kanban cards show what they are waiting on, where they belong, and how many subtasks or dependents they have. Card details link to related work.
+- Add a checklist to a card and manage its items from the browser or MCP. Kanban cards show how many items are checked.
+- Upload a Markdown or plain-text backlog in the browser. Scoped agents can preview and confirm the same bulk import through MCP. Each batch adds up to 50 cards.
+
+### Changed
+
+- Cards can move into In Progress, Releasing, or Done once their prerequisites are Done.
+- Splitting a card automatically links the new cards as subtasks of the original.
+
+### Upgrading from 0.2.0
+
+Back up the database, then run `make up` from the new checkout to apply the forward migration for card relationships and checklists. Reconnect MCP clients to discover the new tools.
+
 ## 0.2.0 (2026-12-28)
 
 ### Added

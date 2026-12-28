@@ -377,7 +377,7 @@ test("the owner previews and atomically confirms an unchanged Markdown backlog",
     ].join("\r\n");
     const previewPath = markdownImportPath + "/preview";
     const preview = (text = source) => call("POST", previewPath, { token: owner, params, body: { source: text } });
-    await call("POST", previewPath, { token: agent, status: 403, params: { project }, body: { source } });
+    await call("POST", previewPath, { token: agent, status: 403, params, body: { source } });
     await call("POST", previewPath, {
         token: owner, status: 400, params, body: { source: Array.from({ length: 51 }, (_, index) => `- Task ${index + 1}`).join("\n") },
     });
@@ -421,7 +421,7 @@ test("the owner previews and atomically confirms an unchanged Markdown backlog",
     const fresh = await preview();
     assert.deepEqual(fresh.candidates, [{ line: 4, ...releaseNotes }, { line: 14, ...moveNotes }]);
     const payload = { source, expectedCandidates: fresh.candidates, requestId: "confirmed-import" };
-    await call("POST", markdownImportPath, { token: agent, status: 403, params: { project }, body: payload });
+    await call("POST", markdownImportPath, { token: agent, status: 403, params, body: payload });
     const ownerEvent = await openEvents(t, owner);
     assert.deepEqual(await ownerEvent(), { type: "ready", data: {} });
     const importOnce = () => fetch(`${origin}/api/v1/projects/${slug}/imports/markdown`, {
@@ -463,6 +463,147 @@ test("the owner previews and atomically confirms an unchanged Markdown backlog",
         token: owner, status: 201, params,
         body: { source: restartSource, expectedCandidates: restartPreview.candidates, requestId: "persistence-receipt" },
     });
+});
+
+test("card relationships and checklist changes share scope, versions, and workflow rules across HTTP and MCP", async (t) => {
+    const params = { project };
+    const create = (title, target = project) => call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project: target }, body: { title, lane: "Feature verification" },
+    });
+    const read = (card) => call("GET", cardPath, { token: owner, params: { ...params, id: card.id } });
+    const post = (card, route, body, status = 200, token = owner) => call("POST", cardPath + route, {
+        token, status, params: { ...params, id: card.id }, body: { ...body, expectedVersion: card.version },
+    });
+    const relate = (card, action, relatedCard, status) => post(card, "/relationships", {
+        action, ...(relatedCard ? { relatedCardId: relatedCard.id } : {}),
+    }, status);
+    const rpc = await connectMcp(origin, agent);
+    let requestId = 1;
+    const tool = async (name, args, isError = false) => {
+        const result = await rpc({
+            id: ++requestId, method: "tools/call", params: { name, arguments: { project, ...args } },
+        });
+        assert.equal(result.isError === true, isError, JSON.stringify(result));
+        return isError ? result.content : result.structuredContent;
+    };
+
+    await call("POST", "/api/v1/projects", {
+        token: owner, status: 201, body: { slug: "relationship-scope-check", name: "Relationship scope check" },
+    });
+    const foreign = await create("A card in another project", "relationship-scope-check");
+    const parent = await create("Plan the verification release");
+    const first = await create("Prepare verification inputs");
+    const child = await create("Run verification checklist");
+    const events = await openEvents(t, owner);
+    assert.deepEqual(await events(), { type: "ready", data: {} });
+
+    const parented = await tool("update_card_relationships", {
+        cardId: child.id, expectedVersion: child.version, action: "set_parent", relatedCardId: parent.id,
+    });
+    assert.deepEqual(await events(), { type: "board", data: { project } });
+    assert.equal(parented.parent.id, parent.id);
+    assert.equal((await read(parent)).children[0].id, child.id);
+    await relate(parent, "set_parent", child, 409);
+    await relate(parented, "set_parent", foreign, 404);
+    await relate(parented, "add_prerequisite", child, 409);
+
+    const competing = await Promise.all([
+        [parent, first], [first, parent],
+    ].map(([subject, target]) => fetch(`${origin}/api/v1/projects/${project}/cards/${subject.id}/relationships`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add_prerequisite", relatedCardId: target.id, expectedVersion: subject.version }),
+        signal: AbortSignal.timeout(10_000),
+    })));
+    assert.deepEqual(competing.map((response) => response.status).sort(), [200, 409]);
+    await Promise.all(competing.map((response) => response.arrayBuffer()));
+    const winningCard = await read(competing[0].ok ? parent : first);
+    const losingCard = competing[0].ok ? first : parent;
+    await relate(winningCard, "remove_prerequisite", losingCard);
+
+    const dependent = await relate(parented, "add_prerequisite", first);
+    await relate(parented, "clear_parent", undefined, 409);
+    assert.equal((await read(first)).dependents[0].id, child.id);
+    const ready = await post(dependent, "/move", { status: "ready" });
+    await post(ready, "/move", { status: "done" }, 409);
+    const blocked = await tool("start_card", { cardId: child.id, expectedVersion: ready.version }, true);
+    assert.match(blocked[0].text, /prerequisites/);
+    const searched = await tool("search_cards", { q: child.title });
+    assert.equal(searched.cards[0].blocked, true);
+    assert.equal(searched.cards[0].needsAttention, false);
+    const mergeDestination = await read(parent);
+    const prerequisite = await read(first);
+    await post(mergeDestination, "/merge", { sourceCardId: first.id, sourceExpectedVersion: prerequisite.version }, 409);
+
+    const done = await post(prerequisite, "/move", { status: "done" });
+    const archived = await post(done, "/archive", {});
+    assert.equal((await read(child)).prerequisites[0].archived, true);
+    const started = await tool("start_card", { cardId: child.id, expectedVersion: ready.version });
+    const restored = await post(archived, "/restore", {});
+    await post(restored, "/move", { status: "in_progress" });
+    assert.equal((await read(child)).status, "in_progress");
+    await post(started, "/move", { status: "releasing" }, 409);
+    await post(started, "/reorder", {});
+
+    const checklistCard = await read(child);
+    const withItem = await post(checklistCard, "/checklist", { action: "add", text: " Review the output " });
+    const item = withItem.checklist[0];
+    assert.deepEqual(item, { id: item.id, text: "Review the output", checked: false });
+    const invalid = await fetch(`${origin}/api/v1/projects/${project}/cards/${child.id}/checklist`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add", text: "Unexpected checked field", checked: true, expectedVersion: withItem.version }),
+        signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(invalid.status, 400);
+    await invalid.arrayBuffer();
+    const checkedCard = await tool("update_card_checklist", {
+        cardId: child.id, expectedVersion: withItem.version, action: "set_checked", itemId: item.id, checked: true,
+    });
+    await post(withItem, "/checklist", { action: "remove", itemId: item.id }, 409);
+    const uncheckedCard = await post(checkedCard, "/checklist", { action: "set_checked", itemId: item.id, checked: false });
+    assert.equal(uncheckedCard.checklist[0].checked, false);
+    const renamedCard = await post(uncheckedCard, "/checklist", { action: "rename", itemId: item.id, text: "Verify the output" });
+    const persisted = await tool("update_card_checklist", {
+        cardId: child.id, expectedVersion: renamedCard.version, action: "set_checked", itemId: item.id, checked: true,
+    });
+    assert.deepEqual((await read(child)).checklist, persisted.checklist);
+    assert.equal(persisted.statusSince, started.statusSince);
+
+    const split = await post(await read(parent), "/split", { cards: [{ title: "Record verification results" }] }, 201);
+    assert.equal(split.children[0].parent.id, parent.id);
+    assert.ok(split.card.children.some((entry) => entry.id === split.children[0].id));
+});
+
+test("scoped MCP bulk imports review and commit Markdown through the shared API", async (t) => {
+    const rpc = await connectMcp(origin, agent);
+    let id = 1;
+    const tool = (name, args) => rpc({ id: ++id, method: "tools/call", params: { name, arguments: args } });
+    const source = "# MCP bulk intake\n- [ ] Create review inventory\n- [x] Skip shipped work\n- Schedule follow-up";
+    const preview = await tool("preview_markdown_import", { project, source });
+    assert.notEqual(preview.isError, true, JSON.stringify(preview));
+    const expectedCandidates = preview.structuredContent.candidates;
+    assert.deepEqual(expectedCandidates.map((entry) => entry.title), ["Create review inventory", "Schedule follow-up"]);
+    assert.deepEqual(preview.structuredContent.skipped, [{ line: 3, reason: "completed" }]);
+    const outsideScope = await tool("preview_markdown_import", { project: "markdown-pilot-check", source });
+    assert.equal(outsideScope.isError, true);
+
+    const events = await openEvents(t, owner);
+    assert.deepEqual(await events(), { type: "ready", data: {} });
+    const args = { project, source, expectedCandidates, requestId: "mcp-bulk-intake" };
+    const imported = await tool("import_markdown", args);
+    assert.notEqual(imported.isError, true, JSON.stringify(imported));
+    assert.deepEqual(await events(), { type: "board", data: { project } });
+    assert.deepEqual((await tool("import_markdown", args)).structuredContent, imported.structuredContent);
+    const blocked = await tool("import_markdown", { ...args, project: "markdown-pilot-check" });
+    assert.equal(blocked.isError, true);
+    const { cardIds } = imported.structuredContent;
+    const { cards } = await call("GET", projectPath + "/board", { token: owner, params: { project } });
+    const batch = cards.filter((card) => cardIds.includes(card.id));
+    assert.deepEqual(batch.map((card) => card.id), cardIds);
+    assert.ok(batch.every((card) => card.status === "new" && card.lane === "MCP bulk intake"));
+    const { events: activity } = await call("GET", projectPath + "/activity", { token: owner, params: { project } });
+    assert.equal(activity.filter((entry) => cardIds.includes(entry.cardId) && entry.actor === "agent" && entry.kind === "created").length, 2);
 });
 
 test("MCP writes notify the browser stream and use the same board API", async (t) => {

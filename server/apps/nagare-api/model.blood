@@ -46,6 +46,21 @@ pub struct AttentionResponse {
 }
 
 @derive(std.Json)
+pub struct CardReference {
+    pub id: str,
+    pub title: str,
+    pub status: str,
+    pub archived: bool,
+}
+
+@derive(std.Json)
+pub struct ChecklistItem {
+    pub id: str,
+    pub text: str,
+    pub checked: bool,
+}
+
+@derive(std.Json)
 pub struct CardResponse {
     pub id: str,
     pub title: str,
@@ -61,6 +76,11 @@ pub struct CardResponse {
     @std.Json(rename: "updatedAt") pub updated_at: str,
     pub attention: Option<AttentionResponse>,
     @std.Json(rename: "lastAnswer") pub last_answer: Option<str>,
+    pub parent: Option<CardReference>,
+    pub children: Vec<CardReference>,
+    pub prerequisites: Vec<CardReference>,
+    pub dependents: Vec<CardReference>,
+    pub checklist: Vec<ChecklistItem>,
 }
 
 @derive(std.Json)
@@ -116,6 +136,11 @@ pub struct CardRow {
     pub blocking: Option<bool>,
     pub requested_by: Option<str>,
     pub last_answer: Option<str>,
+    pub parent_json: Option<str>,
+    pub children_json: str,
+    pub prerequisites_json: str,
+    pub dependents_json: str,
+    pub checklist_json: str,
 }
 
 @derive(sql.Row)
@@ -143,6 +168,14 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
     }
     let .Some(stored_tags) = clean_tags(tags) else { return .None }
     if stored_tags != tags { return .None }
+    let parent: Option<CardReference> = match row.parent_json {
+        .Some(value) => try { .Some(std.json.decode<CardReference>(value)?) } catch { std.json.Bad { .. } => return .None },
+        .None => .None,
+    }
+    let children: Vec<CardReference> = try { std.json.decode<Vec<CardReference>>(row.children_json)? } catch { std.json.Bad { .. } => return .None }
+    let prerequisites: Vec<CardReference> = try { std.json.decode<Vec<CardReference>>(row.prerequisites_json)? } catch { std.json.Bad { .. } => return .None }
+    let dependents: Vec<CardReference> = try { std.json.decode<Vec<CardReference>>(row.dependents_json)? } catch { std.json.Bad { .. } => return .None }
+    let checklist: Vec<ChecklistItem> = try { std.json.decode<Vec<ChecklistItem>>(row.checklist_json)? } catch { std.json.Bad { .. } => return .None }
     let attention: Option<AttentionResponse> = match row.question {
         .Some(question) => .Some(AttentionResponse {
             question: question.clone(), blocking: row.blocking ?? false,
@@ -157,6 +190,7 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
         rank: row.rank, version: row.version, comment_count: row.comment_count, archived_at: row.archived_at.clone(),
         status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
         last_answer: row.last_answer.clone(),
+        parent, children, prerequisites, dependents, checklist,
     })
 }
 

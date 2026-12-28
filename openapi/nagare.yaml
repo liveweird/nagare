@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.2.0
+  version: 0.3.0
   description: Board and handoff operations shared by the browser and the MCP adapter.
 security:
   - bearer: []
@@ -294,7 +294,7 @@ paths:
       - $ref: '#/components/parameters/Project'
     post:
       operationId: previewMarkdownImport
-      description: Requires the owner credential. Parses a Markdown checklist or bullet backlog and reports the candidate cards and skipped lines without creating any cards.
+      description: Parses a Markdown checklist or bullet backlog in an accessible project and reports the candidate cards and skipped lines without creating any cards.
       requestBody:
         required: true
         content:
@@ -316,7 +316,7 @@ paths:
       - $ref: '#/components/parameters/Project'
     post:
       operationId: importMarkdownBacklog
-      description: Requires the owner credential. Creates all reviewed cards in New if the current preview still matches. Retrying the identical request returns the IDs from the original import.
+      description: Creates all reviewed cards in New in an accessible project if the current preview still matches. Retrying the identical request returns the IDs from the original import.
       requestBody:
         required: true
         content:
@@ -436,6 +436,76 @@ paths:
         '200': { $ref: '#/components/responses/Card' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/relationships:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: updateCardRelationships
+      description: Sets or clears a card's single parent, or adds or removes a prerequisite. New links require active cards in the same project. Both relationship types reject cycles.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, action]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                action: { enum: [set_parent, clear_parent, add_prerequisite, remove_prerequisite] }
+                relatedCardId: { $ref: '#/components/schemas/CardId' }
+              oneOf:
+                - properties:
+                    action: { const: clear_parent }
+                  not: { required: [relatedCardId] }
+                - properties:
+                    action: { enum: [set_parent, add_prerequisite, remove_prerequisite] }
+                  required: [relatedCardId]
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/checklist:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: updateCardChecklist
+      description: Changes one item in an active card's ordered checklist of up to 100 items. New items are unchecked. Checklist completion is independent of card status.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, action]
+              properties:
+                expectedVersion: { $ref: '#/components/schemas/Version' }
+                action: { enum: [add, rename, set_checked, remove] }
+                itemId: { $ref: '#/components/schemas/ChecklistItemId' }
+                text: { $ref: '#/components/schemas/ChecklistText' }
+                checked: { type: boolean }
+              oneOf:
+                - properties:
+                    action: { const: add }
+                  required: [text]
+                  not: { anyOf: [{ required: [itemId] }, { required: [checked] }] }
+                - properties:
+                    action: { const: rename }
+                  required: [itemId, text]
+                  not: { required: [checked] }
+                - properties:
+                    action: { const: set_checked }
+                  required: [itemId, checked]
+                  not: { required: [text] }
+                - properties:
+                    action: { const: remove }
+                  required: [itemId]
+                  not: { anyOf: [{ required: [text] }, { required: [checked] }] }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '409': { $ref: '#/components/responses/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/archive:
     parameters:
       - $ref: '#/components/parameters/Project'
@@ -470,6 +540,7 @@ paths:
         Moves a card before the given card in the destination status, or to the end of that status.
         Only the owner can change a New card’s status or move a card into Accepted from another status.
         A blocking feedback request reserves status changes to the owner until it is resolved.
+        Transitions to In Progress, Releasing, and Done require all direct prerequisites to be Done.
       requestBody:
         required: true
         content:
@@ -516,7 +587,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: mergeCards
-      description: Combines the supplied source into the active destination card. The source is archived with its existing history. Resolve any open source attention before merging.
+      description: Combines the supplied source into the active destination card. The source is archived with its existing history, relationships, and checklist. Resolve any open source attention before merging. An unfinished source with active dependents cannot be merged.
       requestBody:
         required: true
         content:
@@ -549,7 +620,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: splitCard
-      description: Creates smaller cards in New. The original keeps its history and workflow position and can retain or replace its description.
+      description: Creates smaller cards in New as children of the original. The original keeps its history and workflow position and can retain or replace its description.
       requestBody:
         required: true
         content:
@@ -987,15 +1058,56 @@ components:
           description: The active board's lane order.
           type: array
           items: { $ref: '#/components/schemas/Lane' }
+    RelatedCard:
+      type: object
+      required: [id, title, status, archived]
+      properties:
+        id: { $ref: '#/components/schemas/CardId' }
+        title: { $ref: '#/components/schemas/Title' }
+        status: { $ref: '#/components/schemas/Status' }
+        archived: { type: boolean }
+    ChecklistItemId:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      maxLength: 19
+    ChecklistText:
+      type: string
+      minLength: 1
+      maxLength: 200
+      description: Single-line item text. Surrounding whitespace is trimmed.
+    ChecklistItem:
+      type: object
+      required: [id, text, checked]
+      properties:
+        id: { $ref: '#/components/schemas/ChecklistItemId' }
+        text: { $ref: '#/components/schemas/ChecklistText' }
+        checked: { type: boolean }
     Card:
       type: object
-      required: [id, title, lane, description, tags, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt]
+      required: [id, title, lane, description, tags, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt, parent, children, prerequisites, dependents, checklist]
       properties:
         id: { $ref: '#/components/schemas/CardId' }
         title: { $ref: '#/components/schemas/Title' }
         lane: { $ref: '#/components/schemas/Lane' }
         description: { $ref: '#/components/schemas/Description' }
         tags: { $ref: '#/components/schemas/Tags' }
+        parent:
+          anyOf:
+            - $ref: '#/components/schemas/RelatedCard'
+            - type: 'null'
+        children:
+          type: array
+          items: { $ref: '#/components/schemas/RelatedCard' }
+        prerequisites:
+          type: array
+          items: { $ref: '#/components/schemas/RelatedCard' }
+        dependents:
+          type: array
+          items: { $ref: '#/components/schemas/RelatedCard' }
+        checklist:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/ChecklistItem' }
         commentCount: { type: integer, minimum: 0 }
         status: { $ref: '#/components/schemas/Status' }
         rank: { type: integer }

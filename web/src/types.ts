@@ -22,6 +22,19 @@ export interface Attention {
   requestedBy: Actor;
 }
 
+export interface CardReference {
+  id: string;
+  title: string;
+  status: Status;
+  archived: boolean;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
 export interface Card {
   id: string;
   title: string;
@@ -37,6 +50,11 @@ export interface Card {
   updatedAt?: string | null;
   commentCount: number;
   archivedAt?: string | null;
+  parent?: CardReference | null;
+  children?: CardReference[];
+  prerequisites?: CardReference[];
+  dependents?: CardReference[];
+  checklist?: ChecklistItem[];
 }
 
 export interface CardComment {

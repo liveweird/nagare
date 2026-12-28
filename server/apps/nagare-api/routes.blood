@@ -5,7 +5,7 @@ pub enum Op {
     Healthz, GetSession, ListProjects, CreateProject, ListAgentTokens, CreateAgentToken, RevokeAgentToken,
     GetBoard, GetArchive, GetOverview, GetActivity, ListLanes, ReorderLanes, MergeLanes, SplitLane,
     PreviewMarkdown, ConfirmMarkdown, CreateCard, SearchCards, ReadCard, UpdateDetails,
-    ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, ReorderCard, MergeCards, SplitCard,
+    ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, ReorderCard, MergeCards, SplitCard, ChangeRelationship, ChangeChecklist,
     RequestAttention, ResolveAttention,
 }
 
@@ -42,6 +42,8 @@ pub fn route_table() -> Vec<RouteSpec> {
         RouteSpec { op: .ReorderCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/reorder" },
         RouteSpec { op: .MergeCards, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/merge" },
         RouteSpec { op: .SplitCard, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/split" },
+        RouteSpec { op: .ChangeRelationship, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/relationships" },
+        RouteSpec { op: .ChangeChecklist, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/checklist" },
         RouteSpec { op: .RequestAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention" },
         RouteSpec { op: .ResolveAttention, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/attention/resolve" },
     ]

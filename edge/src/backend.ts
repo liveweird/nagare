@@ -3,11 +3,16 @@ import type {
   BoardResponse,
   Card,
   CardSearchPage,
+  ChecklistChange,
   CommentsResponse,
   LaneLayout,
+  MarkdownCandidate,
+  MarkdownPreview,
+  MarkdownReceipt,
   ProjectActivity,
   ProjectOverview,
   ProjectsResponse,
+  RelationshipChange,
 } from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
 
@@ -139,6 +144,33 @@ export class BackendClient {
       `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/details`,
       input,
     );
+  }
+
+  updateCardRelationships(project: string, cardId: string, input: RelationshipChange): Promise<Card> {
+    return this.#json(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/relationships`,
+      input,
+    );
+  }
+
+  updateCardChecklist(project: string, cardId: string, input: ChecklistChange): Promise<Card> {
+    return this.#json(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/checklist`,
+      input,
+    );
+  }
+
+  previewMarkdownImport(project: string, source: string): Promise<MarkdownPreview> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/imports/markdown/preview`, { source });
+  }
+
+  importMarkdown(
+    project: string,
+    input: { source: string; expectedCandidates: MarkdownCandidate[]; requestId: string },
+  ): Promise<MarkdownReceipt> {
+    return this.#json("POST", `/api/v1/projects/${encodeURIComponent(project)}/imports/markdown`, input);
   }
 
   reorderCard(
@@ -277,6 +309,8 @@ export class BackendClient {
         segments.length === 5
         || (segments.length === 7 && (
           segments[6] === "details"
+          || segments[6] === "relationships"
+          || segments[6] === "checklist"
           || segments[6] === "move"
           || segments[6] === "reorder"
           || segments[6] === "merge"

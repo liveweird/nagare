@@ -494,6 +494,29 @@ describe("Nagare board handoff", () => {
     ]);
   });
 
+  it("loads a local Markdown file into the existing import preview", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [] });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      if (path.endsWith("/imports/markdown/preview")) return json({ candidates: [{ line: 1, title: "From file", lane: "General" }], skipped: [] });
+      return json({ detail: `Unexpected request: ${path}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Import Markdown" }));
+    await user.upload(screen.getByLabelText("Or choose a Markdown file (.md or .txt)"), new File(["- [ ] From file"], "backlog.md", { type: "text/markdown" }));
+    expect(await screen.findByLabelText("Markdown backlog", { exact: true })).toHaveValue("- [ ] From file");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/imports/markdown/preview", expect.objectContaining({ body: JSON.stringify({ source: "- [ ] From file" }) })));
+    expect(await screen.findByText("From file")).toBeInTheDocument();
+  });
+
   it("creates, copies, revokes, and forgets project agent token secrets", async () => {
     const active = { id: "token-1", project: "aleph", label: "Release agent", createdAt: "2026-12-28T08:00:00Z", revokedAt: null };
     const revoked = { id: "token-2", project: "aleph", label: "Old agent", createdAt: "2026-12-27T08:00:00Z", revokedAt: "2026-12-28T07:00:00Z" };
