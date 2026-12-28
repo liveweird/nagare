@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, NagareApi, type BoardEvent } from "./api";
+import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
 import { AttentionIcon, ChevronIcon, HistoryIcon, MenuIcon, PlusIcon, QuestionIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
@@ -374,6 +375,7 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
           <div className="account-popover">
             <strong>Local owner</strong>
             <span>Connected to this Nagare instance</span>
+            <AppearanceControl />
             <button onClick={onDisconnect}>Disconnect</button>
           </div>
         </details>
@@ -445,6 +447,25 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
         {workspace.loading && workspace.projects.length === 0 && <div className="loading-state" role="status">Loading projects…</div>}
       </main>
     </div>
+  );
+}
+
+function AppearanceControl() {
+  const id = useId();
+  const [appearance, setAppearance] = useState<Appearance>(readAppearance);
+  return (
+    <label className="appearance-control" htmlFor={id}>
+      Appearance
+      <select id={id} value={appearance} onChange={(event) => {
+        const next = event.currentTarget.value as Appearance;
+        setAppearance(next);
+        saveAppearance(next);
+      }}>
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
   );
 }
 
