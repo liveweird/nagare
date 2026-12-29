@@ -12,7 +12,7 @@ make up
 make open
 ```
 
-`make open` signs you in through the local Docker socket and opens Nagare in your desktop browser on macOS or Linux. Refresh or reopen the board in the same browser profile to continue your session. After eight hours, after **Disconnect**, or after a gateway restart, run `make open` again. The owner token in `.env` also works as a manual fallback. The project selected by `NAGARE_AGENT_PROJECT` is created on first start.
+`make open` finds the running gateway through the local Docker socket and opens Nagare in your desktop browser on macOS or Linux. You can run it without loading any tokens into your shell. If you named the Compose project something other than `nagare`, set `COMPOSE_PROJECT_NAME` when running `make open`. Refresh or reopen the board in the same browser profile to continue your session. After eight hours, after **Disconnect**, or after a gateway restart, run `make open` again. The owner token in `.env` also works as a manual fallback. The project selected by `NAGARE_AGENT_PROJECT` is created on first start.
 
 Keep the gateway published on `127.0.0.1` and keep the generated tokens private. Local sign-in uses the literal loopback URL and requires access to the machine’s Docker socket. Run the board directly on loopback, without a proxy or tunnel.
 
