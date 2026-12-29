@@ -76,6 +76,29 @@ In the browser, open **Import Markdown** and paste a backlog or choose a Markdow
 
 Owners and agents can import into their accessible projects. Through MCP, use `preview_markdown_import` to review the candidates and then `import_markdown` with the original source, exact candidate list, and a request ID. Confirming adds the reviewed cards together in source order. If another board change affects the candidate list, review a fresh preview before confirming again. A retry of the same confirmed request returns its original receipt.
 
+## Agent subscriptions
+
+With a project token, use `events/list` to discover topics, then `events/stream` for push or `events/poll` for polling. Use the MCP 2026-07-28 protocol with the `io.modelcontextprotocol/events` extension. Each subscription needs a project slug. Include a string `cardId` to follow one card or `actor` to select `owner` or `agent` writes. For example, these parameters watch owner comments on one card.
+
+```json
+{ "name": "comment.added", "arguments": { "project": "aleph", "cardId": "42", "actor": "owner" } }
+```
+
+| Topic | What triggers it |
+| --- | --- |
+| `board.changed` | Each recorded card or lane activity, including reorders. One write may produce multiple events. |
+| `card.status_changed` | A move to a different workflow status. |
+| `card.ready` | An active Ready card becomes actionable, including on import, restore or removal of its last blocker. |
+| `card.unblocked` | An active card loses its last blocking question or unfinished blocking prerequisite, regardless of status. |
+| `attention.resolved` | The owner answers a blocking or nonblocking question. |
+| `comment.added` | A new comment is recorded. |
+
+Omitting the cursor starts at the current end of the project log. To include existing work, establish the cursor first and read the current board. Save the returned cursor after processing each batch, including empty filtered pages. Drain `hasMore` before waiting. Resume with the same project, topic and filters, and deduplicate by event ID on retries. Access is checked on each read, including while a push subscription is idle.
+
+Events contain identifiers, actor role, activity kind, time and available status information. Use `get_card` or `list_comments` to read current content. An event does not reserve a task. Check the latest card version before calling `start_card`.
+
+HTTP clients can read the same underlying records in project order at `GET /api/v1/projects/{project}/changes`. Omit `after` to get an empty page with the current cursor, pass `after=0` for retained history, or pass the previous HTTP cursor as `after` to continue. Pages contain up to 50 records. Keep these numeric cursors separate from MCP subscription cursors. Readiness and unblocking records begin with version 0.5.0.
+
 ## Live board
 
 The browser opens one authenticated Server-Sent Events stream through the gateway. The gateway checks project access with the Blood service and sends change notifications after Blood confirms a write. Browser and agent writes use the existing HTTP and MCP interfaces. The browser fetches current data from the JSON API when a notification arrives.
