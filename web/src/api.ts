@@ -12,6 +12,38 @@ export type BoardEvent =
   | { type: "board"; project: string };
 
 const MAX_EVENT_BUFFER = 64 * 1024;
+const BROWSER_SESSION_PATH = "/api/v1/browser-session";
+
+export type BoardAccess = string | { browserProof: string };
+
+function authorizedFetch(access: BoardAccess, path: string, init?: RequestInit): Promise<Response> {
+  const bearer = typeof access === "string";
+  return fetch(path, {
+    ...init,
+    credentials: bearer ? "omit" : "same-origin",
+    ...(!bearer ? { cache: "no-store", redirect: "error" } as const : {}),
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...init?.headers,
+      ...(bearer ? { Authorization: `Bearer ${access}` } : { "X-Nagare-Browser": access.browserProof }),
+    },
+  });
+}
+
+export async function connectBrowserSession(browserProof: string, ticket?: string): Promise<boolean> {
+  const response = await authorizedFetch({ browserProof }, BROWSER_SESSION_PATH, {
+    ...(ticket === undefined ? { method: "GET" } : { method: "POST", body: JSON.stringify({ ticket }) }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  return response.status === 204;
+}
+
+export async function disconnectBrowserSession(browserProof: string): Promise<void> {
+  const response = await authorizedFetch({ browserProof }, BROWSER_SESSION_PATH, {
+    method: "DELETE", signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status !== 204) throw await apiError(response);
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly type?: string) {
@@ -20,17 +52,10 @@ export class ApiError extends Error {
 }
 
 export class NagareApi {
-  constructor(private readonly token: string) {}
+  constructor(private readonly access: BoardAccess) {}
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(path, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        ...(init?.body ? { "Content-Type": "application/json" } : {}),
-        ...init?.headers,
-      },
-    });
+    const response = await authorizedFetch(this.access, path, init);
     if (!response.ok) throw await apiError(response);
     return response.json() as Promise<T>;
   }
@@ -40,8 +65,8 @@ export class NagareApi {
   }
 
   async listenForEvents(signal: AbortSignal, receive: (event: BoardEvent) => void | Promise<void>): Promise<void> {
-    const response = await fetch("/api/v1/events", {
-      headers: { Authorization: `Bearer ${this.token}`, Accept: "text/event-stream" },
+    const response = await authorizedFetch(this.access, "/api/v1/events", {
+      headers: { Accept: "text/event-stream" },
       signal,
     });
     if (!response.ok) throw await apiError(response);

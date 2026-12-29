@@ -5,6 +5,7 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import { localhostAllowedOrigins } from "@modelcontextprotocol/server";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { BackendClient, BackendError } from "./backend.js";
+import { BROWSER_SESSION_PATH, browserSessionRequested, type BrowserSessions } from "./browser-sessions.js";
 import { BoardEventHub, type BoardInvalidation } from "./events.js";
 import { createNagareMcpHandler } from "./mcp.js";
 
@@ -12,6 +13,7 @@ export interface EdgeConfig {
   apiOrigin: string;
   webRoot: string;
   fetchImpl?: typeof fetch;
+  browserSessions?: BrowserSessions;
 }
 
 export function createApp(config: EdgeConfig) {
@@ -68,14 +70,37 @@ export function createApp(config: EdgeConfig) {
     void nodeMcpHandler(request, response, request.body);
   });
 
+  app.all(BROWSER_SESSION_PATH, (request, response) => {
+    if (config.browserSessions === undefined) {
+      response.setHeader("Cache-Control", "no-store");
+      response.sendStatus(404);
+      return;
+    }
+    config.browserSessions.handle(request, response);
+  });
+  // Avoid propagating a parser error that could quote part of the ticket body.
+  app.use(BROWSER_SESSION_PATH, (error: unknown, _request: Request, response: Response, _next: NextFunction) => {
+    const status = (error as { status?: unknown } | null)?.status;
+    response.setHeader("Cache-Control", "no-store");
+    response.sendStatus(status === 400 || status === 413 || status === 415 ? status : 500);
+  });
+
   app.head("/api/v1/events", (_request, response) => {
     response.setHeader("Allow", "GET");
     response.sendStatus(405);
   });
 
   app.get("/api/v1/events", async (request, response) => {
+    const credentials = apiCredentials(config.browserSessions, request, response);
+    if (credentials === undefined) return;
+    const { authorization, session } = credentials;
+    if (session !== undefined) {
+      const disconnect = () => response.destroy();
+      session.addEventListener("abort", disconnect, { once: true });
+      response.once("close", () => session.removeEventListener("abort", disconnect));
+    }
     try {
-      await eventHub.subscribe(request.header("authorization") ?? "", response);
+      await eventHub.subscribe(authorization ?? "", response);
     } catch (error) {
       if (response.destroyed || response.writableEnded) return;
       if (error instanceof BackendError) {
@@ -87,15 +112,17 @@ export function createApp(config: EdgeConfig) {
         type: "about:blank",
         title: "Bad Gateway",
         status: 502,
-        detail: error instanceof Error ? error.message : "The Nagare API could not be reached",
+        detail: session === undefined && error instanceof Error ? error.message : "The Nagare API could not be reached",
       });
     }
   });
 
   app.use("/api/v1", async (request, response) => {
+    const credentials = apiCredentials(config.browserSessions, request, response);
+    if (credentials === undefined) return;
+    const { authorization, session } = credentials;
     try {
       const body = request.body === undefined ? undefined : JSON.stringify(request.body);
-      const authorization = request.header("authorization");
       const accept = request.header("accept");
       const upstream = await backend.relay(request.originalUrl, {
         method: request.method,
@@ -105,6 +132,7 @@ export function createApp(config: EdgeConfig) {
       });
       response.status(upstream.status);
       upstream.headers.forEach((value, name) => response.setHeader(name, value));
+      if (session !== undefined) response.setHeader("Cache-Control", "no-store");
       const bytes = Buffer.from(await upstream.arrayBuffer());
       response.send(bytes);
     } catch (error) {
@@ -112,7 +140,7 @@ export function createApp(config: EdgeConfig) {
         type: "about:blank",
         title: "Bad Gateway",
         status: 502,
-        detail: error instanceof Error ? error.message : "The Nagare API could not be reached",
+        detail: session === undefined && error instanceof Error ? error.message : "The Nagare API could not be reached",
       });
     }
   });
@@ -137,10 +165,20 @@ export function createApp(config: EdgeConfig) {
   return {
     app,
     close: () => closePromise ??= (async () => {
+      config.browserSessions?.close();
       eventHub.close();
       await mcpHandler.close();
     })(),
   };
+}
+
+function apiCredentials(browser: BrowserSessions | undefined, request: Request, response: Response):
+  { authorization: string | undefined; session?: AbortSignal } | undefined {
+  if (browser === undefined || !browserSessionRequested(request)) {
+    return { authorization: request.header("authorization") };
+  }
+  const session = browser.authenticate(request, response);
+  return session === undefined ? undefined : { authorization: browser.authorization, session };
 }
 
 function requireAgentSession(apiOrigin: string, fetchImpl: typeof fetch) {

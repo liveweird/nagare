@@ -4,6 +4,12 @@ Nagare tracks work across projects without depending on an active agent session.
 
 The statuses are New, Accepted, Ready, In Progress, On Hold, Releasing, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts.
 
+## Browser sign-in
+
+`make open` gets a one-time sign-in ticket through a socket private to the gateway container. The ticket expires after one minute. The browser exchanges it on the configured loopback origin for an HttpOnly session cookie paired with an origin-scoped browser proof. The gateway maps valid browser sessions to the owner credential when calling Blood.
+
+The session lasts up to eight hours and survives reloads in the same browser profile. Disconnecting revokes the session. Restarting the gateway clears sessions. The browser also supports manual owner-token sign-in for the current tab.
+
 ## Agent access
 
 The owner can create, list, and revoke named agent tokens on each project board. A managed token has one project scope for its entire lifetime and has the usual agent permissions in that project. The token is shown only when created. Its digest, label, and lifecycle timestamps are persisted. Revocation blocks subsequent authentication and leaves a record in the project’s token list.

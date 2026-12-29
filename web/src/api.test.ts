@@ -22,6 +22,7 @@ describe("NagareApi", () => {
     await new NagareApi("owner-secret").moveCard("aleph", card, "in_progress", "c2");
     expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/c1/move", expect.objectContaining({
       method: "POST",
+      credentials: "omit",
       body: JSON.stringify({ status: "in_progress", expectedVersion: 3, beforeCardId: "c2" }),
       headers: expect.objectContaining({ Authorization: "Bearer owner-secret" }),
     }));

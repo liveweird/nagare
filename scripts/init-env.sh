@@ -19,4 +19,4 @@ for (const name of ["NAGARE_OWNER_TOKEN", "NAGARE_AGENT_TOKEN", "NAGARE_PG_PASSW
 process.stdout.write("NAGARE_AGENT_PROJECT=nagare\nNAGARE_PORT=8076\n");
 ' > "$temporary_file"
 ln "$temporary_file" .env
-printf '%s\n' 'Created .env. Open it to copy your owner token when Nagare asks for it.'
+printf '%s\n' 'Created .env. Run make up, then make open to sign in on this machine.'
