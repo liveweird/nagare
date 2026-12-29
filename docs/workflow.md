@@ -12,7 +12,7 @@ The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PRO
 
 ## Card details
 
-Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are plain text and tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
+Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are stored as text and rendered as Markdown in the browser’s details panel. Tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
 
 ## Relationships and checklists
 

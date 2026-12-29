@@ -87,14 +87,15 @@ test("an MCP question and its browser answer reach both open tabs live", async (
 });
 
 test("reconnection recovers a missed move without resetting the open board", async ({ page, request }) => {
-    async function createCard(title, lane) {
-        const response = await request.post(cardsUrl, { headers: ownerHeaders, data: { title, lane } });
+    async function createCard(title, lane, description) {
+        const response = await request.post(cardsUrl, { headers: ownerHeaders, data: { title, lane, description } });
         expect(response.status()).toBe(201);
         return response.json();
     }
 
     const lane = "Crowded review lane";
-    const selected = await createCard("Keep this card selected through a reconnect", lane);
+    const code = "release_step ".repeat(20).trim();
+    const selected = await createCard("Keep this card selected through a reconnect", lane, `### Rollout notes\n\n\`\`\`sh\n${code}\n\`\`\``);
     await createCard("Keep this lane collapsed through a reconnect", "Release follow-up lane");
     for (let index = 1; index <= 18; index += 1) {
         await createCard(`Review rollout notes for integration scenario ${index} before the owner handoff`, lane);
@@ -123,7 +124,11 @@ test("reconnection recovers a missed move without resetting the open board", asy
         await expect(collapsedLane).toHaveAttribute("aria-expanded", "false");
         await board.getByRole("button", { name: "Open " + selected.title, exact: true }).click();
         const details = page.getByRole("complementary", { name: "Card details: " + selected.title });
-        await expect(details).toBeVisible();
+        await expect(details.getByRole("heading", { name: "Rollout notes" })).toBeVisible();
+        const block = details.locator("pre").filter({ hasText: code });
+        await expect(block).toBeVisible();
+        expect(await block.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+        expect(await details.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
         const scroll = await board.evaluate((element) => { element.scrollTop = 160; return element.scrollTop; });
         expect(scroll).toBeGreaterThan(0);
 

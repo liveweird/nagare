@@ -131,6 +131,34 @@ describe("Nagare board handoff", () => {
     cleanup();
   });
 
+  it("renders card descriptions as Markdown and opens the source for editing", async () => {
+    const description = "## Release plan\n\nCheck the **build**.\nNotify the owner.\n\n- [x] Run `npm test`\n\n[Release docs](https://example.com/release)\n\n<em>Literal HTML</em>";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path.endsWith("/board")) return json({ cards: [{ ...waitingCard, description }] });
+      if (path.endsWith("/comments")) return json({ comments: [], nextBefore: null });
+      return json({ detail: "Unexpected request" }, 500);
+    }));
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    const details = within(screen.getByRole("complementary", { name: "Card details: Choose release window" }));
+
+    expect(details.getByRole("heading", { name: "Release plan" })).toBeInTheDocument();
+    expect(details.getByText("build", { selector: "strong" }).parentElement?.querySelector("br")).toBeInTheDocument();
+    expect(details.getByText("npm test", { selector: "code" })).toBeInTheDocument();
+    expect(details.getByRole("checkbox", { checked: true })).toBeDisabled();
+    expect(details.getByRole("link", { name: "Release docs" })).toHaveAttribute("href", "https://example.com/release");
+    expect(details.getByText("<em>Literal HTML</em>")).toBeInTheDocument();
+
+    await user.click(details.getByRole("button", { name: "Edit details" }));
+    expect(details.getByLabelText("Description", { exact: true })).toHaveValue(description);
+  });
+
   it("preserves a dirty details draft and reloads after a live conflict", async () => {
     const encoder = new TextEncoder();
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
