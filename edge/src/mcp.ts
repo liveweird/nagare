@@ -3,6 +3,7 @@ import * as z from "zod/v4";
 import { BackendClient, BackendError } from "./backend.js";
 import { cardStatuses, type Card, type StructuredCardInput } from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
+import { projectEvents } from "./project-events.js";
 
 const projectSchema = z.object({ slug: z.string(), name: z.string() });
 const attentionSchema = z.object({
@@ -192,8 +193,8 @@ export function createNagareMcpHandler(
 
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
-    { name: "nagare", version: "0.4.0" },
-    { maxToolInputElements: 4_096 },
+    { name: "nagare", version: "0.5.0" },
+    { maxToolInputElements: 4_096, extensions: [projectEvents(backend)] },
   );
 
   server.registerTool(

@@ -329,10 +329,15 @@ test("relationship and checklist controls update card details and the compact bo
     const tile = page.locator("article.board-card").filter({ has: page.getByRole("button", { name: `Open ${child.title}`, exact: true }) });
     await tile.getByRole("button").click();
     const details = page.getByRole("complementary", { name: `Card details: ${child.title}` });
-    await details.getByLabel("Set parent", { exact: true }).selectOption(parent.id);
+    const link = details.getByRole("button", { name: "Link card" });
+    await link.press("Enter");
+    await details.getByRole("radio", { name: "Parent" }).check();
+    await details.getByLabel("Related card", { exact: true }).selectOption(parent.id);
     await details.getByRole("button", { name: "Set parent", exact: true }).click();
     await expect(tile.getByText(parent.title, { exact: false })).toBeVisible();
-    await details.getByLabel("Add prerequisite", { exact: true }).selectOption(prerequisite.id);
+    await expect(link).toBeFocused();
+    await link.click();
+    await details.getByLabel("Related card", { exact: true }).selectOption(prerequisite.id);
     await details.getByRole("button", { name: "Add prerequisite", exact: true }).click();
     await expect(tile.getByText(/Waiting on 1/)).toBeVisible();
     await expect(details.getByRole("button", { name: prerequisite.title, exact: true })).toBeVisible();
@@ -603,4 +608,136 @@ test("the owner imports structured cards and downloads their project at laptop w
     await page.getByRole("button", { name: `Open archived ${title}` }).click();
     await page.getByRole("button", { name: "Restore card" }).click();
     await expect(page.getByRole("button", { name: `Open archived ${title}` })).toHaveCount(0);
+});
+
+test("optional relationship lines track live moves, collapsed piles and board layout", async ({ page, request }) => {
+    const board = { slug: "browser-lines", name: "Release planning" };
+    const base = `${origin}/api/v1/projects/${board.slug}`;
+    const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board });
+    expect(created.status()).toBe(201);
+    const cards = [
+        { ref: "plan", title: "Plan the release", lane: "Delivery", status: "new" },
+        { ref: "review", title: "Review migration notes", lane: "Delivery", status: "accepted" },
+        { ref: "setup", title: "Provision staging", lane: "Infrastructure", status: "ready" },
+        { ref: "verify", title: "Verify the release candidate", lane: "Delivery", status: "ready", parentRef: "plan",
+            prerequisites: [{ ref: "setup" }, { ref: "review", blocking: false }] },
+        ...Array.from({ length: 12 }, (_, i) => ({
+            ref: "check-" + i, title: "Check migration on staging environment " + (i + 1), lane: "Delivery", status: "ready",
+        })),
+    ];
+    const imported = await request.post(`${base}/imports/structured`, {
+        headers: ownerHeaders, data: { requestId: "browser-lines", cards },
+    });
+    expect(imported.status()).toBe(201);
+    const { cardIds: [plan, review, setup, verify] } = await imported.json();
+    const open = async () => {
+        await openOwnerBoard(page);
+        await page.getByRole("button", { name: board.name, exact: true }).click();
+    };
+    await open();
+    const toggle = page.getByRole("button", { name: "Relationship lines" });
+    const lines = page.locator("svg.relationship-lines");
+    const path = (kind, from) => lines.locator(`path[data-kind="${kind}"][data-from="${from}"][data-to="${verify}"][d]`);
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(lines).toHaveCount(0);
+    await toggle.press("Space");
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(lines.locator("path[data-from][d]")).toHaveCount(3);
+    await expect(path("parent", plan)).toHaveCount(1);
+    await expect(path("advisory", review)).toHaveCount(1);
+    const blocking = path("blocking", setup);
+    await expect(blocking).toHaveCount(1);
+    await expect(lines).toHaveCSS("pointer-events", "none");
+    const aligned = () => blocking.evaluate((path) => {
+        const { left, top } = path.ownerSVGElement.getBoundingClientRect();
+        return [path.dataset.from, path.dataset.to].every((id, i) => {
+            const rect = document.querySelector(`[data-board-card="${id}"]`).getBoundingClientRect();
+            const p = path.getPointAtLength(i * path.getTotalLength());
+            return Math.min(Math.abs(p.x + left - rect.left), Math.abs(p.x + left - rect.right)) < 1
+                && p.y + top > rect.top && p.y + top < rect.bottom;
+        });
+    });
+    await expect.poll(aligned).toBe(true);
+    await page.getByRole("button", { name: "Open Verify the release candidate" }).click();
+    await expect(page.getByRole("complementary", { name: "Card details: Verify the release candidate" })).toBeVisible();
+    await page.getByRole("button", { name: /^Infrastructure/ }).click();
+    await expect(blocking).toHaveCount(0);
+    await page.getByRole("button", { name: /^Infrastructure/ }).click();
+    await expect.poll(aligned).toBe(true);
+    const before = await blocking.getAttribute("d");
+    const snapshot = await request.get(`${base}/cards`, { headers: ownerHeaders });
+    const source = (await snapshot.json()).cards.find((card) => card.id === setup);
+    const moved = await request.post(`${base}/cards/${setup}/move`, {
+        headers: ownerHeaders, data: { status: "done", expectedVersion: source.version },
+    });
+    expect(moved.status()).toBe(200);
+    await expect(blocking).toHaveCount(0, { timeout: 4_000 });
+    await page.getByRole("button", { name: "Close card details" }).click();
+    await page.getByRole("button", { name: "Expand Done" }).click();
+    await expect(blocking).toHaveCount(1);
+    await expect(blocking).not.toHaveAttribute("d", before);
+    await expect.poll(aligned).toBe(true);
+    await page.setViewportSize({ width: 1760, height: 900 });
+    await expect.poll(aligned).toBe(true);
+    await open();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(path("parent", plan)).toHaveCount(1);
+    await page.setViewportSize({ width: 390, height: 750 });
+    await expect(page.getByRole("button", { name: "Open Verify the release candidate" })).toBeVisible();
+    await expect(lines.locator("path[data-from][d]")).toHaveCount(0);
+    await toggle.click();
+    await expect(lines).toHaveCount(0);
+});
+
+test("narrow card forms keep keyboard focus through failed creates and slow link saves", async ({ page, request }) => {
+    const target = await request.post(cardsUrl, { headers: ownerHeaders, data: { title: "Check staging", lane: "Quality" } });
+    expect(target.status()).toBe(201);
+    const { id } = await target.json();
+    await openOwnerBoard(page);
+    await page.getByRole("button", { name: project, exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 740 });
+    const add = page.getByRole("button", { name: "Add card", exact: true });
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await add.press("Enter");
+    const create = page.getByRole("form", { name: "New card" });
+    const title = create.getByLabel("Card title");
+    await expect(title).toBeFocused();
+    await title.fill("Verify mobile layout");
+    await create.getByLabel("Lane", { exact: true }).fill("Quality");
+    const fits = element => element.scrollWidth <= element.clientWidth;
+    expect(await create.evaluate(fits)).toBe(true);
+    await page.route(cardsUrl, route => route.fulfill({ status: 400, json: { message: "Invalid card" } }), { times: 1 });
+    const submit = create.getByRole("button", { name: "Create card" });
+    await submit.press("Enter");
+    await expect(page.getByRole("alert").first()).toBeVisible();
+    await expect(submit).toBeFocused();
+    await submit.press("Enter");
+    const details = page.getByRole("complementary", { name: "Card details: Verify mobile layout" });
+    const link = details.getByRole("button", { name: "Link card" });
+    await link.press("Enter");
+    const advisory = details.getByRole("radio", { name: "Advisory" });
+    await advisory.check();
+    await advisory.press("Escape");
+    await expect(link).toBeFocused();
+    await link.press("Enter");
+    await expect(details.getByRole("radio", { name: "Blocking" })).toBeChecked();
+    const picker = details.getByLabel("Related card");
+    await picker.selectOption(id);
+    expect(await details.evaluate(fits)).toBe(true);
+    const pending = Promise.withResolvers();
+    await page.route("**/relationships", async route => {
+        await pending.promise;
+        await route.continue();
+    });
+    try {
+        await details.getByRole("button", { name: "Add prerequisite" }).click();
+        await expect(picker).toBeDisabled();
+        await expect(details.getByRole("radio", { name: "Parent" })).toBeDisabled();
+        await details.getByLabel("Comment", { exact: true }).fill("Continue typing");
+    } finally {
+        pending.resolve();
+    }
+    await expect(link).toBeVisible();
+    await expect(details.getByLabel("Comment", { exact: true })).toBeFocused();
+    await expect(details.getByRole("button", { name: "Check staging", exact: true })).toBeVisible();
 });

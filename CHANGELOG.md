@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (2026-12-29)
+
+### Added
+
+- Subscribe to project activity with MCP Events push or polling. Watch all changes, actionable Ready cards, status changes, unblocked cards, resolved questions or comments. Filter by card or actor and resume after reconnecting.
+- Read committed project changes in order through `GET /api/v1/projects/{project}/changes`. The feed excludes user-authored text.
+- Enable **Relationship lines** to trace blocking, advisory and parent links across visible cards. Open a card to highlight its connections. The browser remembers the setting, which starts off.
+
+### Changed
+
+- Card details group status, position, blockers and checklist progress. Use **Link card** to choose a relationship and see how it affects progress.
+- The new card form adapts to narrow screens and explains external ID requirements before submission.
+
+### Upgrading from 0.4.0
+
+Back up the database, run `make up`, reload open browser tabs and reconnect MCP clients. No database migration is needed. New readiness and unblocking events are recorded from this release onward. MCP Events requires a compatible push or polling client. Outbound webhooks are unavailable.
+
 ## 0.4.0 (2026-12-28)
 
 ### Added

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.4.0
+  version: 0.5.0
   description: Board and handoff operations shared by the browser and the MCP adapter.
 security:
   - bearer: []
@@ -199,6 +199,26 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ProjectActivity' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/changes:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listProjectChanges
+      description: Returns minimal committed activity for this project oldest first, with no user-authored text. Omit after to start at latest with an empty page. Pass the cursor as after to resume and drain hasMore.
+      parameters:
+        - name: after
+          in: query
+          schema: { $ref: '#/components/schemas/BoardRevision' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+      responses:
+        '200':
+          description: One page of committed project changes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectChanges' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/lanes:
     parameters:
@@ -1020,6 +1040,30 @@ components:
       type: string
       pattern: '^(0|[1-9][0-9]*)$'
       maxLength: 19
+    ProjectChanges:
+      type: object
+      required: [events, cursor, hasMore]
+      properties:
+        events:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ProjectChange' }
+        cursor: { $ref: '#/components/schemas/BoardRevision' }
+        hasMore: { type: boolean }
+    ProjectChange:
+      type: object
+      required: [id, cardId, kind, actor, fromStatus, status, createdAt]
+      properties:
+        id: { $ref: '#/components/schemas/EventCursor' }
+        cardId:
+          anyOf: [{ $ref: '#/components/schemas/CardId' }, { type: 'null' }]
+        kind: { type: string }
+        actor: { enum: [owner, agent] }
+        fromStatus:
+          anyOf: [{ $ref: '#/components/schemas/Status' }, { type: 'null' }]
+        status:
+          anyOf: [{ $ref: '#/components/schemas/Status' }, { type: 'null' }]
+        createdAt: { type: string, format: date-time }
     LaneLayout:
       type: object
       required: [lanes, revision]

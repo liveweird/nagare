@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { ApiError, NagareApi, type BoardEvent } from "./api";
 import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
+import { RelationshipLegend, useRelationshipLines } from "./RelationshipLines";
 import { CardWorkflows } from "./CardWorkflows";
 import { CardDependencies } from "./CardDependencies";
-import { AttentionIcon, ChevronIcon, HistoryIcon, MenuIcon, PlusIcon, QuestionIcon, UserIcon } from "./icons";
+import { AttentionIcon, ChevronIcon, CommentIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
 import { ProjectAgentTokens } from "./ProjectAgentTokens";
 import { ProjectTools } from "./ProjectTools";
@@ -571,7 +572,9 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
   const [showCreate, setShowCreate] = useState(false);
   const [showImport, setShowImport] = useState<"markdown" | "json" | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
+  const lines = useRelationshipLines();
   const layout = useRef<HTMLElement>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
   const importTrigger = useRef<HTMLButtonElement>(null);
   const jsonImportTrigger = useRef<HTMLButtonElement>(null);
   const restoreImportFocus = useRef<"markdown" | "json" | null>(null);
@@ -629,13 +632,30 @@ function BoardView({ api, project, board, selectedCard, onSelect, onCloseDetails
     <section ref={layout} className={selectedCard ? "board-layout details-open" : "board-layout"}>
       <div className="board-main">
         <header className="board-toolbar">
-          <div><div className="board-title-row"><h1>{project.name}</h1><button onClick={(event) => onOpenTools(event.currentTarget)}>Project tools</button></div><p>{board.cards.length} cards · {lanes.length || 1} lanes</p></div>
-          <div className="toolbar-actions"><button ref={importTrigger} onClick={() => { setShowCreate(false); setShowImport("markdown"); }}>Import Markdown</button><button ref={jsonImportTrigger} onClick={() => { setShowCreate(false); setShowImport("json"); }}>Import JSON</button><button onClick={() => void downloadExport()} disabled={exportBusy}>{exportBusy ? "Exporting…" : "Export JSON"}</button><button onClick={onOpenArchive}>Archive</button><button className="primary-button compact" onClick={() => { setShowImport(null); setShowCreate(true); }}><PlusIcon /> Add card</button></div>
+          <div>
+            <div className="board-title-row">
+              <h1>{project.name}</h1>
+              <button onClick={(event) => onOpenTools(event.currentTarget)}>Project tools</button>
+              <button aria-pressed={lines.enabled} onClick={lines.toggle}>Relationship lines</button>
+            </div>
+            <div className="board-summary">
+              <p>{board.cards.length} cards · {lanes.length || 1} lanes</p>
+              {lines.enabled && <RelationshipLegend />}
+            </div>
+          </div>
+          <div className="toolbar-actions">
+            <button ref={createTrigger} className="primary-button compact" onClick={() => { setShowImport(null); setShowCreate(true); }}><PlusIcon /> Add card</button>
+            <button ref={importTrigger} onClick={() => { setShowCreate(false); setShowImport("markdown"); }}>Import Markdown</button>
+            <button ref={jsonImportTrigger} onClick={() => { setShowCreate(false); setShowImport("json"); }}>Import JSON</button>
+            <button onClick={() => void downloadExport()} disabled={exportBusy}>{exportBusy ? "Exporting…" : "Export JSON"}</button>
+            <button onClick={onOpenArchive}>Archive</button>
+          </div>
         </header>
-        {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => setShowCreate(false)} onError={onError} />}
+        {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => { setShowCreate(false); createTrigger.current?.focus(); }} onError={onError} />}
         {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) importTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = "markdown"; setShowImport(null); }} />}
         {showImport === "json" && <StructuredImporter key={`json-import:${project.slug}`} api={api} project={project.slug} onImported={onImportCommitted} onCancel={() => { restoreImportFocus.current = "json"; setShowImport(null); }} />}
         <BoardGrid key={project.slug} projectName={project.name} cards={board.cards} lanes={lanes}
+          showLines={lines.enabled} selectedId={selectedCard?.id}
           renderCard={(card) => <BoardCard card={card} selected={card.id === selectedCard?.id} onSelect={onSelect} buttonRef={(element) => {
             if (element) cardTriggers.current.set(card.id, element);
             else cardTriggers.current.delete(card.id);
@@ -896,16 +916,42 @@ function CardCreator({ api, project, lanes, onCreated, onCancel, onError }: { ap
   const [title, setTitle] = useState("");
   const [lane, setLane] = useState(lanes[0] ?? "General");
   const [externalId, setExternalId] = useState("");
+  const [creating, setCreating] = useState(false);
+  const field = useId();
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    try { onCreated(await api.createCard(project, { title: title.trim(), lane: lane.trim() || "General", ...(externalId ? { externalId } : {}) })); } catch (error) { onError(error); }
+    if (creating) return;
+    setCreating(true);
+    try { onCreated(await api.createCard(project, { title: title.trim(), lane: lane.trim(), ...(externalId ? { externalId } : {}) })); }
+    catch (error) { setCreating(false); onError(error); }
   };
   return (
-    <form className="quick-create" onSubmit={(event) => void submit(event)}>
-      <label>Card title<input value={title} onChange={(event) => setTitle(event.currentTarget.value)} autoFocus required /></label>
-      <label>Lane<input list="known-lanes" value={lane} onChange={(event) => setLane(event.currentTarget.value)} required /><datalist id="known-lanes">{lanes.map((item) => <option value={item} key={item} />)}</datalist></label>
-      <label>External ID (optional)<input value={externalId} onChange={(event) => setExternalId(event.currentTarget.value)} maxLength={200} /></label>
-      <button className="primary-button" type="submit">Create card</button><button type="button" onClick={onCancel}>Cancel</button>
+    <form className="quick-create" aria-labelledby={field} onSubmit={(event) => void submit(event)}>
+      <h2 id={field}><PlusIcon />New card</h2>
+      <div className="create-fields">
+        <div className="form-field">
+          <label htmlFor={field + "-title"}>Card title</label>
+          <input id={field + "-title"} name="title" value={title} onChange={(event) => setTitle(event.currentTarget.value)}
+            required pattern=".*\S.*" autoFocus placeholder="What needs doing?" />
+        </div>
+        <div className="form-field">
+          <label htmlFor={field + "-lane"}>Lane</label>
+          <input id={field + "-lane"} name="lane" list="known-lanes" value={lane} onChange={(event) => setLane(event.currentTarget.value)} required pattern=".*\S.*" />
+          <datalist id="known-lanes">{lanes.map((item) => <option value={item} key={item} />)}</datalist>
+        </div>
+        <div className="form-field">
+          <label htmlFor={field + "-external"}>External ID (optional)</label>
+          <input id={field + "-external"} name="externalId" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+            aria-describedby={field + "-hint"} value={externalId} onChange={(event) => setExternalId(event.currentTarget.value)} maxLength={200} />
+        </div>
+      </div>
+      <div className="create-actions">
+        <p id={field + "-hint"} className="field-note">An external ID must be unique in this project and cannot be changed later.</p>
+        <div className="form-actions">
+          <button type="button" disabled={creating} onClick={onCancel}>Cancel</button>
+          <button className="primary-button" type="submit" aria-disabled={creating}>{creating ? "Creating…" : "Create card"}</button>
+        </div>
+      </div>
     </form>
   );
 }
@@ -1118,7 +1164,16 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
     <aside className="card-details" aria-label={`Card details: ${card.title}`} onKeyDown={(event) => {
       if (event.key === "Escape") onClose();
     }}>
-      <header><div><span>{card.lane}</span><h2 ref={heading} tabIndex={-1}>{card.title}</h2></div><button className="close-button" onClick={onClose} aria-label="Close card details">×</button></header>
+      <header>
+        <div>
+          <div className="detail-context">
+            <span className="detail-status" data-status={card.status}>{STATUS_LABEL[card.status]}</span>
+            <span>{card.lane}</span><span>#{card.id}</span>{archived && <span>Archived</span>}
+          </div>
+          <h2 ref={heading} tabIndex={-1}>{card.title}</h2>
+        </div>
+        <button className="close-button" onClick={onClose} aria-label="Close card details">×</button>
+      </header>
       {card.attention && (
         <section className={card.attention.blocking ? "attention-panel blocking" : "attention-panel"}>
           <strong><AttentionIcon />{card.attention.blocking ? "Blocking question" : "Attention requested"}</strong>
@@ -1131,9 +1186,9 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
       )}
       {card.lastAnswer && <section className="last-answer"><span>Latest answer</span><p>{card.lastAnswer}</p></section>}
       <section className="details-section card-content">
-        <div className="details-heading"><h3>Details</h3>{!archived && !editingDetails && <button type="button" onClick={beginDetailsEdit}>Edit details</button>}</div>
+        <div className="details-heading"><h3 id={titleId + "-heading"}><NotesIcon />Details</h3>{!archived && !editingDetails && <button type="button" onClick={beginDetailsEdit}>Edit details</button>}</div>
         {editingDetails ? (
-          <form onSubmit={(event) => { event.preventDefault(); saveDetails(); }} onKeyDown={(event) => {
+          <form aria-labelledby={titleId + "-heading"} onSubmit={(event) => { event.preventDefault(); saveDetails(); }} onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             event.preventDefault();
             event.stopPropagation();
@@ -1146,10 +1201,10 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
               </div>
             )}
             {detailsError && <p className="form-error" role="alert">{detailsError}</p>}
-            <div className="form-field"><label htmlFor={titleId}>Title</label><input id={titleId} value={draftTitle} onChange={(event) => setDraftTitle(event.currentTarget.value)} required /></div>
-            <div className="form-field"><label htmlFor={laneId}>Lane</label><input id={laneId} list={`${laneId}-options`} value={draftLane} onChange={(event) => setDraftLane(event.currentTarget.value)} required /><datalist id={`${laneId}-options`}>{(board.lanes ?? Array.from(new Set(board.cards.map((candidate) => candidate.lane)))).map((lane) => <option key={lane} value={lane} />)}</datalist></div>
-            <div className="form-field"><label htmlFor={descriptionId}>Description</label><textarea id={descriptionId} value={draftDescription} onChange={(event) => setDraftDescription(event.currentTarget.value)} rows={6} /></div>
-            <div className="form-field"><label htmlFor={tagsId}>Tags, one per line</label><textarea id={tagsId} value={draftTags} onChange={(event) => setDraftTags(event.currentTarget.value)} rows={4} /></div>
+            <div className="form-field"><label htmlFor={titleId}>Title</label><input id={titleId} name="title" autoFocus pattern=".*\S.*" value={draftTitle} onChange={(event) => setDraftTitle(event.currentTarget.value)} required /></div>
+            <div className="form-field"><label htmlFor={laneId}>Lane</label><input id={laneId} name="lane" pattern=".*\S.*" list={`${laneId}-options`} value={draftLane} onChange={(event) => setDraftLane(event.currentTarget.value)} required /><datalist id={`${laneId}-options`}>{(board.lanes ?? Array.from(new Set(board.cards.map((candidate) => candidate.lane)))).map((lane) => <option key={lane} value={lane} />)}</datalist></div>
+            <div className="form-field"><label htmlFor={descriptionId}>Description</label><textarea id={descriptionId} name="description" placeholder="Add context or acceptance criteria" value={draftDescription} onChange={(event) => setDraftDescription(event.currentTarget.value)} rows={6} /></div>
+            <div className="form-field"><label htmlFor={tagsId}>Tags, one per line</label><textarea id={tagsId} name="tags" aria-describedby={tagsId + "-hint"} value={draftTags} onChange={(event) => setDraftTags(event.currentTarget.value)} rows={2} /><span className="field-note" id={tagsId + "-hint"}>Up to 10 unique tags, 40 characters each.</span></div>
             <div className="form-actions">
               <button className="primary-button" aria-disabled={busy}>Save details</button>
               <button ref={detailsCancel} type="button" aria-disabled={busy} onClick={() => { if (!busy) setEditingDetails(false); }}>Cancel</button>
@@ -1164,11 +1219,23 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
           </>
         )}
       </section>
+      {!archived && <section className="details-section position-section">
+        <h3 id={laneId + "-heading"}><MoveIcon />Position</h3>
+          <form aria-labelledby={laneId + "-heading"} onSubmit={(event) => {
+            event.preventDefault();
+            void run(() => api.moveCard(project, card, status, beforeCardId || undefined)).then((moved) => {
+              if (moved) setBeforeCardId((current) => current === beforeCardId ? "" : current);
+            });
+          }}>
+          <label>Status<select value={status} onChange={(event) => { setStatus(event.currentTarget.value as Status); setBeforeCardId(""); }}>{STATUSES.map((item) => <option value={item} key={item}>{STATUS_LABEL[item]}</option>)}</select></label>
+          <label>Place before<select value={beforeCardId} onChange={(event) => setBeforeCardId(event.currentTarget.value)}><option value="">End of column</option>{targetCards.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.title}</option>)}</select></label>
+          <button aria-disabled={busy}>Move card</button>
+        </form>
+      </section>}
       <CardDependencies api={api} project={project} card={card} board={board} archived={archived} onOpen={onOpenCard} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} />
-      {!archived && <CardWorkflows api={api} project={project} card={card} board={board} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} onError={onError} />}
       <section className="details-section comments-section" aria-labelledby={`${commentId}-heading`}>
         <div className="details-heading">
-          <h3 id={`${commentId}-heading`}>Comments <span className="comment-count">{cardCommentCount(card)}</span></h3>
+          <h3 id={`${commentId}-heading`}><CommentIcon />Comments <span className="comment-count">{cardCommentCount(card)}</span></h3>
           {commentsBefore !== null && <button type="button" onClick={() => void loadComments(null)}>Latest comments</button>}
         </div>
         {commentsLoading && comments.length === 0 ? <p className="empty-copy">Loading comments…</p> : comments.length === 0 ? <p className="empty-copy">No comments yet.</p> : (
@@ -1193,31 +1260,18 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
         }}>
           <div className="form-field">
             <label htmlFor={commentId}>Comment</label>
-            <textarea id={commentId} value={commentDraft} onChange={(event) => {
+            <textarea id={commentId} placeholder="Share an update or leave a note" value={commentDraft} onChange={(event) => {
               const value = event.currentTarget.value;
               setCommentDraft(value);
               if (retryComment.current?.draft !== value) retryComment.current = null;
-            }} rows={4} maxLength={8_000} />
+            }} rows={2} maxLength={8_000} />
           </div>
           <button className="primary-button" aria-disabled={commentBusy}>Add comment</button>
         </form>}
       </section>
-      {!archived && <section className="details-section">
-        <h3>Position</h3>
-          <form onSubmit={(event) => {
-            event.preventDefault();
-            void run(() => api.moveCard(project, card, status, beforeCardId || undefined)).then((moved) => {
-              if (moved) setBeforeCardId((current) => current === beforeCardId ? "" : current);
-            });
-          }}>
-          <label>Status<select value={status} onChange={(event) => { setStatus(event.currentTarget.value as Status); setBeforeCardId(""); }}>{STATUSES.map((item) => <option value={item} key={item}>{STATUS_LABEL[item]}</option>)}</select></label>
-          <label>Place before<select value={beforeCardId} onChange={(event) => setBeforeCardId(event.currentTarget.value)}><option value="">End of column</option>{targetCards.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.title}</option>)}</select></label>
-          <button aria-disabled={busy}>Move card</button>
-        </form>
-      </section>}
       {!archived && !card.attention && (
         <section className="details-section">
-          <h3>Request attention</h3>
+          <h3><QuestionIcon />Request attention</h3>
           <form onSubmit={(event) => { event.preventDefault(); void run(() => api.requestAttention(project, card, question.trim(), blocking)).then((succeeded) => { if (succeeded) setQuestion(""); }); }}>
             <label>Question or issue<textarea value={question} onChange={(event) => setQuestion(event.currentTarget.value)} rows={3} required /></label>
             <label className="checkbox-label"><input type="checkbox" checked={blocking} onChange={(event) => setBlocking(event.currentTarget.checked)} /> Work cannot continue</label>
@@ -1225,6 +1279,7 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
           </form>
         </section>
       )}
+      {!archived && <CardWorkflows api={api} project={project} card={card} board={board} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} onError={onError} />}
       {archived ? (
         <section className="details-section archive-actions">
           <h3>Archived card</h3>
@@ -1248,6 +1303,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.5.0</span><h2>Live agent subscriptions and clearer cards</h2><p>Watch project changes with MCP Events. Trace dependencies with optional arrows and manage linked cards from the redesigned details panel.</p></article>
       <article><span>0.4.0</span><h2>Project export and import</h2><p>Export project history, import structured cards, find cards by external ID, and manage advisory links and archives from the board and MCP.</p></article>
       <article><span>0.3.0</span><h2>Card relationships and checklists</h2><p>Prerequisites, subtasks, checklist progress, and bulk Markdown import from the board and MCP.</p></article>
       <article><span>0.2.0</span><h2>Project workflows</h2><p>Project-scoped tokens, card and lane workflows, project search and activity, and a choice of appearance.</p></article>

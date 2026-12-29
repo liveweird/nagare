@@ -10,6 +10,7 @@ import type {
   MarkdownPreview,
   MarkdownReceipt,
   ProjectActivity,
+  ProjectChanges,
   ProjectOverview,
   ProjectExport,
   ProjectsResponse,
@@ -85,6 +86,10 @@ export class BackendClient {
     filters: { after?: string; before?: string; limit?: number } = {},
   ): Promise<ProjectActivity> {
     return this.#json("GET", withQuery(`/api/v1/projects/${encodeURIComponent(project)}/activity`, filters));
+  }
+
+  listChanges(project: string, after: string | undefined, signal: AbortSignal): Promise<ProjectChanges> {
+    return this.#json("GET", withQuery(`/api/v1/projects/${encodeURIComponent(project)}/changes`, { after }), undefined, signal);
   }
 
   listLanes(project: string): Promise<LaneLayout> {

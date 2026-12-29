@@ -3,7 +3,7 @@ import test from "node:test";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { connectMcp } from "./mcp-client.mjs";
+import { connectMcp, eventRequest } from "./mcp-client.mjs";
 
 const origin = "http://127.0.0.1:8080";
 const owner = process.env.NAGARE_OWNER_TOKEN;
@@ -1116,4 +1116,127 @@ test("MCP can import a structured JSON source larger than the default gateway bo
     });
     assert.notEqual(result.isError, true, JSON.stringify(result.content));
     assert.equal(result.structuredContent.cardIds.length, cards.length);
+});
+
+test("MCP Events discover, poll and resume actionable transitions in project order", async () => {
+    const scope = { project: "event-delivery" };
+    await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug: scope.project, name: "Event delivery" } });
+    const { token } = await call("POST", agentTokensPath, { token: owner, params: scope, status: 201, body: { label: "Delivery checks" } });
+    const rpc = (method, params) => eventRequest(origin, token, method, params);
+    const discover = await rpc("server/discover");
+    assert.ok(discover.result?.capabilities.extensions["io.modelcontextprotocol/events"], JSON.stringify(discover));
+    const catalog = await rpc("events/list");
+    const names = ["attention.resolved", "board.changed", "card.ready", "card.status_changed", "card.unblocked", "comment.added"];
+    assert.deepEqual(catalog.result.events.map(event => event.name).sort(), names);
+    for (const event of catalog.result.events) assert.deepEqual(event.delivery.sort(), ["poll", "push"]);
+    const poll = async (name, cursor, options = {}, filters = {}) => {
+        const result = await rpc("events/poll", { name, arguments: { ...scope, ...filters }, ...(cursor ? { cursor } : {}), ...options });
+        assert.ok(result.result, JSON.stringify(result));
+        return result.result;
+    };
+    const cursors = {};
+    for (const name of names) {
+        const start = await poll(name);
+        assert.deepEqual(start.events, []);
+        assert.ok(start.cursor);
+        cursors[name] = start.cursor;
+    }
+    const changes = projectPath + "/changes";
+    assert.deepEqual(await call("GET", changes, { token, params: scope }), { cursor: "0", events: [], hasMore: false });
+    await call("GET", changes, { token: agent, params: scope, status: 403 });
+    await call("GET", changes, { token, params: scope, query: { after: "bad" }, status: 400 });
+    const outside = await rpc("events/poll", { name: "card.ready", arguments: { project } });
+    assert.ok(outside.error);
+    const invalid = await rpc("events/poll", { name: "card.ready", arguments: scope, cursor: cursors["board.changed"] });
+    assert.equal(invalid.error.code, -32602);
+    const cards = [
+        { ref: "one", title: "First gate" }, { ref: "two", title: "Second gate" },
+        { ref: "task", title: "Ship when clear", status: "ready", prerequisites: [{ ref: "one" }, { ref: "two" }] },
+        { ref: "independent", title: "Independent check", status: "ready", prerequisites: [{ ref: "one", blocking: false }] },
+        { ref: "archive", title: "Archived work", status: "ready", archived: true },
+    ];
+    const { cardIds: [first, second, task, independent] } = await call("POST", projectPath + "/imports/structured", {
+        token: owner, params: scope, status: 201, body: { requestId: "event-import", cards },
+    });
+    const write = (id, path, expectedVersion, body) => call("POST", cardPath + path, {
+        token: owner, params: { ...scope, id }, body: { expectedVersion, ...body },
+    });
+    const ready = () => poll("card.ready", cursors["card.ready"]);
+    assert.deepEqual((await ready()).events.map(e => e.data.cardId), [independent]);
+    await write(task, "/attention", 1, { question: "Private question", blocking: true });
+    await write(first, "/move", 1, { status: "done" });
+    await write(task, "/attention/resolve", 2, { answer: "Private answer" });
+    assert.deepEqual((await poll("card.unblocked", cursors["card.unblocked"])).events, []);
+    await write(second, "/move", 1, { status: "done" });
+    await write(task, "/reorder", 3, {});
+    assert.deepEqual((await ready()).events.map(e => e.data.cardId), [independent, task]);
+    const resumed = await poll("card.ready", cursors["card.ready"], { maxEvents: 1 });
+    assert.equal(resumed.hasMore, true);
+    assert.deepEqual((await poll("card.ready", resumed.cursor)).events.map(e => e.data.cardId), [task]);
+    assert.deepEqual((await poll("card.status_changed", cursors["card.status_changed"])).events.map(e => e.data.cardId), [first, second]);
+    assert.deepEqual((await poll("attention.resolved", cursors["attention.resolved"])).events.map(e => e.data.cardId), [task]);
+    assert.deepEqual((await poll("card.unblocked", cursors["card.unblocked"])).events.map(e => e.data.cardId), [task]);
+    const all = await poll("board.changed", cursors["board.changed"]);
+    assert.doesNotMatch(JSON.stringify(all), /Private|First gate|Independent check/);
+    const page = await call("GET", changes, { token, params: scope, query: { after: "0", limit: 2 } });
+    assert.equal(page.hasMore, true);
+    const rest = await call("GET", changes, { token, params: scope, query: { after: page.cursor } });
+    assert.deepEqual([...page.events, ...rest.events].map(e => e.id), all.events.map(e => e.eventId));
+    assert.deepEqual((await poll("board.changed", all.cursor)).events, []);
+
+    const watch = { cardId: independent, actor: "owner" };
+    const baseline = await poll("card.ready", undefined, {}, watch);
+    await write(independent, "/attention", 1, { question: "Optional feedback?", blocking: false });
+    await write(independent, "/attention/resolve", 2, { answer: "Looks fine" });
+    assert.deepEqual((await poll("card.ready", baseline.cursor, {}, watch)).events, []);
+    const link = { action: "add_prerequisite", relatedCardId: task };
+    await write(independent, "/relationships", 3, { ...link, blocking: true });
+    await write(independent, "/relationships", 4, { ...link, blocking: false });
+    await write(independent, "/archive", 5, {});
+    await write(independent, "/restore", 6, {});
+    const relisted = await poll("card.ready", baseline.cursor, {}, watch);
+    assert.deepEqual(relisted.events.map(event => event.data.kind), ["unblocked", "ready"]);
+    assert.equal((await rpc("events/poll", { name: "card.ready", arguments: scope, cursor: relisted.cursor })).error.code, -32602);
+});
+
+test("MCP Events push filters comments, reconnects and terminates on revocation", async t => {
+    const scope = { project };
+    const { credential, token } = await call("POST", agentTokensPath, {
+        token: owner, status: 201, params: scope, body: { label: "Live delivery" },
+    });
+    const { id } = await call("POST", projectPath + "/cards", {
+        token, params: scope, status: 201, body: { title: "Push notification target" },
+    });
+    const params = { name: "comment.added", arguments: { project, actor: "owner", cardId: id } };
+    const open = async cursor => {
+        const controller = new AbortController();
+        t.after(() => controller.abort());
+        const next = await eventRequest(origin, token, "events/stream", { ...params, cursor },
+            AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+        assert.equal(typeof next, "function", JSON.stringify(next));
+        const active = await next();
+        assert.equal(active.method, "notifications/events/active", JSON.stringify(active));
+        return { next, controller };
+    };
+    const first = await open();
+    const comment = (author, requestId, status) => call("POST", commentsPath, {
+        token: author, status, params: { project, id }, body: { requestId, body: "Do not send comment text" },
+    });
+    await comment(agent, "ignored", 201);
+    await comment(owner, "original", 201);
+    const event = await first.next();
+    assert.equal(event.method, "notifications/events/event");
+    assert.equal(event.params.data.actor, "owner");
+    assert.equal(event.params.data.cardId, id);
+    assert.doesNotMatch(JSON.stringify(event), /Do not send/);
+    first.controller.abort();
+    await comment(owner, "original", 200);
+    await comment(owner, "offline", 201);
+    const resumed = await open(event.params.cursor);
+    const replay = await resumed.next();
+    assert.equal(replay.method, "notifications/events/event");
+    assert.notEqual(replay.params.eventId, event.params.eventId);
+    await call("POST", revokeTokenPath, { token: owner, params: { project, id: credential.id } });
+    const end = await resumed.next();
+    assert.equal(end.method, "notifications/events/terminated", JSON.stringify(end));
 });

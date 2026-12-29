@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronIcon } from "./icons";
+import { RelationshipLines } from "./RelationshipLines";
 import { STATUSES, STATUS_LABEL, type Card, type Status } from "./types";
 import "./board-grid.css";
 
@@ -16,10 +17,12 @@ interface BoardGridProps {
   projectName: string;
   cards: Card[];
   lanes: string[];
+  showLines: boolean;
+  selectedId?: string;
   renderCard: (card: Card) => ReactNode;
 }
 
-export function BoardGrid({ projectName, cards, lanes, renderCard }: BoardGridProps) {
+export function BoardGrid({ projectName, cards, lanes, showLines, selectedId, renderCard }: BoardGridProps) {
   const [collapsedStatuses, setCollapsedStatuses] = useState(new Set(COLLAPSIBLE_STATUSES));
   const [collapsedLanes, setCollapsedLanes] = useState(new Set<string>());
   const [narrowStatus, setNarrowStatus] = useState<Status>("ready");
@@ -69,6 +72,7 @@ export function BoardGrid({ projectName, cards, lanes, renderCard }: BoardGridPr
       <div className="board-scroll" role="region" aria-label={`${projectName} Kanban board`} tabIndex={0}>
         <div
           className="swimlane-grid"
+          data-lines={showLines || undefined}
           data-hold-collapsed={collapsedStatuses.has("on_hold") || undefined}
           data-done-collapsed={collapsedStatuses.has("done") || undefined}
         >
@@ -115,7 +119,7 @@ export function BoardGrid({ projectName, cards, lanes, renderCard }: BoardGridPr
                         role={pile.length > 0 ? "group" : undefined} aria-labelledby={pile.length > 0 ? `${labelId} ${prefix}-${status}` : undefined}>
                         {collapsed && pile.length > 0
                           ? <button className="collapsed-stack" aria-label={`Show ${pile.length} cards in ${STATUS_LABEL[status]}, ${lane}`} onClick={() => toggleStatus(status)}>{pile.length}</button>
-                          : pile.map((card) => <div key={card.id}>{renderCard(card)}</div>)}
+                          : pile.map((card) => <div key={card.id} data-board-card={card.id}>{renderCard(card)}</div>)}
                       </div>
                     );
                   })}
@@ -123,6 +127,7 @@ export function BoardGrid({ projectName, cards, lanes, renderCard }: BoardGridPr
               </section>
             );
           })}
+          {showLines && <RelationshipLines cards={cards} selectedId={selectedId} />}
         </div>
       </div>
     </div>

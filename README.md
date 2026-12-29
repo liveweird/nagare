@@ -21,7 +21,9 @@ Back up the database before upgrading. Run `make up` with the newer code to appl
 
 Choose **Import Markdown** from a project board to preview a pasted backlog or file before adding its new cards. Choose **Import JSON** for structured card data or **Export JSON** to download the project and its history. Open a card to edit its details, link prerequisites and subtasks, manage checklist items, or read and add comments. Handle questions in **Needs you**. Archive individual cards from their details, and use **Archive** on the project board to read their history or restore them.
 
-Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. **Move card** supports reordering, and **Card workflows** supports merging and splitting cards.
+Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent or subtask. **Move card** supports reordering, and **Card workflows** supports merging and splitting cards.
+
+Turn on **Relationship lines** beside **Project tools** to see arrows between visible cards. Solid arrows point from blocking prerequisites to dependent cards, dashed arrows show advisory prerequisites, and dotted arrows point from parents to subtasks. Open a card to highlight its connections. Expand a collapsed lane or status to see its arrows. Lines start off and the browser remembers your choice.
 
 Open the **Owner** menu and choose **Appearance** to set **System**, **Light**, or **Dark**. Nagare remembers the choice in this browser.
 
@@ -110,6 +112,16 @@ Use `update_card_details` with the current version to update the description and
 Use `get_project_overview`, `search_cards`, `get_card`, and `list_activity` to browse the board. `update_card_details` can also change the title or lane. Use `reorder_card`, `merge_cards`, and `split_card` with current card versions. Use `list_lanes` to get the revision for `reorder_lanes`, `merge_lanes`, or `split_lane`. See the [workflow notes](docs/workflow.md) for merge and split behavior.
 
 Use `update_card_relationships` to set a parent or manage blocking and advisory prerequisites, and `update_card_checklist` to manage individual items. The [project transfer workflow](docs/workflow.md#project-export-and-structured-import) covers `export_project` and `import_structured_cards`. For bulk import, run `preview_markdown_import` then pass the reviewed candidates and original Markdown to `import_markdown`.
+
+### Watch project events
+
+Nagare supports [MCP Events](https://modelcontextprotocol.io/extensions/events/overview) through push and polling on the same local `/mcp` endpoint. Reconnect your client after upgrading. In an eligible [Claude Code session](https://code.claude.com/docs/en/mcp#subscribe-to-events-from-an-mcp-server) with version 2.1.345 or later, start with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude`. Try this request with your project slug.
+
+> Subscribe to Nagare’s `card.ready` event for project `aleph`. When a card becomes actionable, read it and tell me what’s ready. Wait for me to approve starting work.
+
+Choose `board.changed` for all recorded activity. See [event topics, filters and replay](docs/workflow.md#agent-subscriptions). The client controls when subscriptions run and whether they can wake an agent. Nagare sends no outbound webhooks.
+
+If your client lacks [MCP Events support](https://modelcontextprotocol.io/extensions/client-matrix), poll [`list_activity` with a saved cursor](docs/workflow.md#browse-the-project). Local applications can also listen with a project token at `GET /api/v1/events`. This Server-Sent Events stream can combine notifications and has no replay. Fetch changes after connecting, on each notification and after reconnecting.
 
 ## Development
 

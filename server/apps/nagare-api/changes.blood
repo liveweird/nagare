@@ -1,0 +1,69 @@
+/// Replay committed changes in project order. Writers lock the project before
+/// allocating event IDs, including the readiness transitions recorded below.
+namespace nagare_api
+
+@derive(http.Query)
+priv struct ChangesQuery { after: Option<str>, limit: Option<str> }
+
+@derive(sql.Row, std.Json)
+priv struct ProjectChange {
+    id: str,
+    @std.Json(rename: "cardId") card_id: Option<str>,
+    kind: str,
+    actor: str,
+    @std.Json(rename: "fromStatus") from_status: Option<str>,
+    status: Option<str>,
+    @std.Json(rename: "createdAt") created_at: str,
+}
+
+@derive(std.Json)
+priv struct ChangesPage {
+    events: Vec<ProjectChange>,
+    cursor: str,
+    @std.Json(rename: "hasMore") has_more: bool,
+}
+
+pub fn changes_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let text: str = std.bytes.to_str(req.query()) ?? return bad_request("Invalid changes query")
+    let query: ChangesQuery = try { http.parse_query<ChangesQuery>(text)? } catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } |
+            http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } =>
+            return bad_request("Invalid changes query"),
+    }
+    let limit = positive_decimal_id(query.limit ?? "50") ?? return bad_request("Invalid limit")
+    if limit > 50 { return bad_request("Limit must be between 1 and 50") }
+    let .Some(pid) = sql"SELECT id FROM projects WHERE slug = $project".scalar_opt<i64>()? else { return not_found("No such project") }
+    let .Some(position) = query.after else {
+        let latest = sql"SELECT COALESCE(MAX(e.id), 0)::text FROM card_events e LEFT JOIN cards c ON c.id = e.card_id WHERE e.project_id = $pid OR c.project_id = $pid".scalar<str>()?
+        return http.Response.json(200, ChangesPage { events: [], cursor: latest, has_more: false })
+    }
+    let after: i64 = if position == "0" { 0 } else { positive_decimal_id(position) ?? return bad_request("Invalid after cursor") }
+    let fetch = limit + 1
+    // Do not export arbitrary detail text (questions, answers, etc.) into
+    // unattended agent turns. Status facts are fixed at the time of the write.
+    let rows = sql"SELECT e.id::text AS id, e.card_id::text AS card_id, e.kind, e.actor, CASE WHEN e.kind = 'moved' THEN split_part(e.detail, '->', 1) END AS from_status, CASE WHEN e.kind = 'moved' THEN split_part(e.detail, '->', 2) WHEN e.kind IN ('created', 'ready', 'unblocked') THEN e.detail END AS status, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at FROM card_events e LEFT JOIN cards c ON c.id = e.card_id WHERE e.id > $after AND (e.project_id = $pid OR c.project_id = $pid) ORDER BY e.id LIMIT $fetch".query_as<ProjectChange>()?
+    let events: Vec<ProjectChange> = []
+    let cursor = position.clone()
+    for row in rows {
+        if events.len() == limit.to_u64() { return http.Response.json(200, ChangesPage { events, cursor, has_more: true }) }
+        cursor = row.id.clone()
+        events.push(row.clone())
+    }
+    http.Response.json(200, ChangesPage { events, cursor, has_more: false })
+}
+
+/// The same blocking conditions apply to a new Ready card and to a card
+/// losing its final blocker. An archived unfinished prerequisite still blocks.
+pub fn no_card_blockers() -> sql.Query {
+    sql"NOT EXISTS (SELECT 1 FROM attention_requests a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) AND NOT EXISTS (SELECT 1 FROM card_prerequisites link JOIN cards pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id AND link.blocking AND pre.status <> 'done')"
+}
+
+pub fn record_ready(id: i64, by: str) -> sql.Query {
+    sql"INSERT INTO card_events (card_id, kind, actor, detail) SELECT c.id, 'ready', $by, c.status FROM cards c WHERE c.id = $id AND c.archived_at IS NULL AND c.status = 'ready' AND ${no_card_blockers()}"
+}
+
+pub fn record_unblocked(id: i64, by: str) -> sql.Query {
+    sql"INSERT INTO card_events (card_id, kind, actor, detail) SELECT c.id, 'unblocked', $by, c.status FROM cards c WHERE c.id = $id AND c.archived_at IS NULL AND ${no_card_blockers()}"
+}
