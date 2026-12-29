@@ -1545,6 +1545,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.7.0</span><h2>Feedback and release approval</h2><p>Agents hand finished work to the owner for review. Send cards back with a note, approve release, or archive them. Save board and card links and choose colors for each column.</p></article>
       <article><span>0.6.2</span><h2>Lift icon</h2><p>A card moving across a board is the new Nagare logo and browser tab icon.</p></article>
       <article><span>0.6.1</span><h2>More reliable local sign-in</h2><p>Use <code>make open</code> to reach the running board even when your shell has empty Compose credential variables.</p></article>
       <article><span>0.6.0</span><h2>Local browser sign-in</h2><p>Run <code>make open</code> to sign in on this machine and stay signed in through refreshes.</p></article>
