@@ -421,6 +421,9 @@ test("appearance follows the system, supports overrides, and survives a reload",
     await page.emulateMedia({ colorScheme: "dark" });
     await openOwnerBoard(page);
     const canvas = page.locator("body");
+    const logo = page.locator(".brand svg use");
+    await expect(logo).toHaveAttribute("href", "/nagare-logo.svg#nagare-logo");
+    await expect.poll(() => logo.evaluate((mark) => mark.getBBox().width)).toBe(64);
     await expect(canvas).toHaveCSS("background-color", darkCanvas);
     await page.getByRole("button", { name: project, exact: true }).click();
     await page.getByRole("button", { name: "Open " + cardTitle, exact: true }).click();

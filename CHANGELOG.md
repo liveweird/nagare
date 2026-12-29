@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1 (2026-12-29)
+
+### Fixed
+
+- `make open` finds the running local gateway even when the shell has empty Compose credential variables.
+
+### Changed
+
+- The in-app logo and browser favicon use the same standalone SVG. The in-app logo follows the selected theme.
+
+### Upgrading from 0.6.0
+
+Run `make up`, then `make open` to start a fresh browser session.
+
 ## 0.6.0 (2026-12-29)
 
 ### Added

@@ -26,16 +26,35 @@ case "$endpoint" in
     *) fail 'make open requires a local Docker Unix socket.' ;;
 esac
 
-binding=$(docker compose port gateway 8080) || fail 'Run make up before opening Nagare.'
-case "$binding" in
-    127.0.0.1:*) port=${binding#127.0.0.1:} ;;
-    *) fail 'make open requires the gateway to be published on 127.0.0.1.' ;;
-esac
-case "$port" in
-    ''|*[!0-9]*) fail 'Could not determine the local Nagare port.' ;;
-esac
+# Discover the running gateway without interpolating the Compose startup configuration.
+checkout=$(pwd -P)
+project=${COMPOSE_PROJECT_NAME:-nagare}
+gateways=$(docker ps -q \
+    --filter "label=com.docker.compose.project.working_dir=$checkout" \
+    --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=gateway') || fail 'Could not list the local Docker gateways.'
+[ -n "$gateways" ] || fail "No gateway is running for Compose project '$project' in this checkout. Run make up first."
 
-ticket=$(docker compose exec -T gateway node --input-type=module < scripts/read-local-ticket.mjs)
+gateway=
+port=
+while IFS= read -r candidate; do
+    binding=$(docker port "$candidate" 8080/tcp 2>/dev/null) || continue
+    case "$binding" in
+        127.0.0.1:*) candidate_port=${binding#127.0.0.1:} ;;
+        *) continue ;;
+    esac
+    case "$candidate_port" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    [ -z "$gateway" ] || fail "Multiple gateways for Compose project '$project' are published on 127.0.0.1."
+    gateway=$candidate
+    port=$candidate_port
+done <<EOF
+$gateways
+EOF
+[ -n "$gateway" ] || fail "No running gateway for Compose project '$project' is published on 127.0.0.1."
+
+ticket=$(docker exec -i "$gateway" node --input-type=module < scripts/read-local-ticket.mjs)
 case "$ticket" in
     ''|*[!0-9a-f]*) fail 'The gateway returned an invalid sign-in ticket.' ;;
 esac
