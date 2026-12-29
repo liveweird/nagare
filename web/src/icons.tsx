@@ -12,3 +12,8 @@ export const MenuIcon = () => <Icon><path d="M4 7h16M4 12h16M4 17h16" /></Icon>;
 export const PlusIcon = () => <Icon><path d="M12 5v14M5 12h14" /></Icon>;
 export const UserIcon = () => <Icon><circle cx="12" cy="8" r="3" /><path d="M5 20c.7-4 3-6 7-6s6.3 2 7 6" /></Icon>;
 export const HistoryIcon = () => <Icon><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6" /><path d="M4 4v4.6h4.6M12 8v5l3 2" /></Icon>;
+export const LinksIcon = () => <Icon><rect x="3" y="3" width="7" height="6" rx="1.5" /><rect x="14" y="15" width="7" height="6" rx="1.5" /><path d="M6.5 9v6a3 3 0 0 0 3 3H14" /></Icon>;
+export const ChecklistIcon = () => <Icon><path d="m3 7 2 2 4-5m-6 13 2 2 4-5M13 7h8m-8 10h8" /></Icon>;
+export const CommentIcon = () => <Icon><path d="M20 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3ZM8 8h8m-8 4h5" /></Icon>;
+export const NotesIcon = () => <Icon><path d="M4 5h16M4 10h16M4 15h11M4 20h7" /></Icon>;
+export const MoveIcon = () => <Icon><path d="M4 7h16l-4-4M20 17H4l4 4" /></Icon>;

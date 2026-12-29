@@ -21,12 +21,19 @@ describe("CardDependencies", () => {
     const refresh = vi.fn();
     render(<CardDependencies api={new NagareApi("owner")} project="aleph" card={card} board={{ cards: [card, parent, child] }} archived={false} onUpdated={updated} onBoardChanged={refresh} />);
 
-    await user.selectOptions(screen.getByLabelText("Set parent"), parent.id);
+    const trigger = screen.getByRole("button", { name: "Link card" });
+    expect(screen.queryByLabelText("Related card")).not.toBeInTheDocument();
+    await user.click(trigger);
+    await user.click(screen.getByRole("radio", { name: "Parent" }));
+    await user.selectOptions(screen.getByLabelText("Related card"), parent.id);
     await user.click(screen.getByRole("button", { name: "Set parent" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/task/relationships", expect.objectContaining({ body: JSON.stringify({ expectedVersion: 3, action: "set_parent", relatedCardId: "parent" }) })));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
 
-    await user.selectOptions(screen.getByLabelText("Add subtask"), child.id);
+    expect(trigger).toHaveFocus();
+    await user.click(trigger);
+    await user.click(screen.getByRole("radio", { name: "Subtask" }));
+    await user.selectOptions(screen.getByLabelText("Related card"), child.id);
     await user.click(screen.getByRole("button", { name: "Add subtask" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/child/relationships", expect.objectContaining({ body: JSON.stringify({ expectedVersion: 9, action: "set_parent", relatedCardId: "task" }) })));
     expect(updated).toHaveBeenCalledTimes(2);
@@ -51,7 +58,7 @@ describe("CardDependencies", () => {
     render(<CardDependencies api={new NagareApi("owner")} project="aleph" card={advisory} board={{ cards: [advisory, parent] }} archived={false} onUpdated={vi.fn()} onBoardChanged={vi.fn()} />);
 
     expect(screen.queryByText(/Waiting on/)).not.toBeInTheDocument();
-    expect(screen.getAllByText("Advisory")).toHaveLength(2);
+    expect(screen.getByText("Advisory")).toBeInTheDocument();
     expect(screen.getByText("Follow up").closest("li")).toHaveStyle({ paddingInlineStart: "24px" });
     await user.click(screen.getByRole("button", { name: "Make Parent blocking" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/task/relationships", expect.objectContaining({ body: JSON.stringify({ expectedVersion: 3, action: "add_prerequisite", relatedCardId: "parent", blocking: true }) })));
