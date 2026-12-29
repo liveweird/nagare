@@ -3,7 +3,7 @@ namespace nagare_api
 @derive(Copy, Eq, Show)
 pub enum Op {
     Healthz, GetSession, ListProjects, CreateProject, ListAgentTokens, CreateAgentToken, RevokeAgentToken,
-    GetBoard, GetArchive, GetOverview, GetActivity, ListLanes, ReorderLanes, MergeLanes, SplitLane,
+    GetBoard, GetArchive, GetOverview, GetActivity, GetChanges, ListLanes, ReorderLanes, MergeLanes, SplitLane,
     PreviewMarkdown, ConfirmMarkdown, ImportStructured, ExportProject, CreateCard, SearchCards, ReadCard, ReadExternalCard, UpdateDetails,
     ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, ReorderCard, MergeCards, SplitCard, ChangeRelationship, ChangeChecklist,
     RequestAttention, ResolveAttention,
@@ -23,6 +23,7 @@ pub fn route_table() -> Vec<RouteSpec> {
         RouteSpec { op: .GetBoard, method: .Get, path: "/api/v1/projects/{project}/board" },
         RouteSpec { op: .GetOverview, method: .Get, path: "/api/v1/projects/{project}/overview" },
         RouteSpec { op: .GetActivity, method: .Get, path: "/api/v1/projects/{project}/activity" },
+        RouteSpec { op: .GetChanges, method: .Get, path: "/api/v1/projects/{project}/changes" },
         RouteSpec { op: .ListLanes, method: .Get, path: "/api/v1/projects/{project}/lanes" },
         RouteSpec { op: .ReorderLanes, method: .Post, path: "/api/v1/projects/{project}/lanes/reorder" },
         RouteSpec { op: .MergeLanes, method: .Post, path: "/api/v1/projects/{project}/lanes/merge" },

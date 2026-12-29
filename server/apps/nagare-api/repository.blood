@@ -92,6 +92,8 @@ pub fn change_relationship(project: str, id: i64, expected: i64, action: str, re
         let .Some(current) = version else { return .CardMissing }
         if current != expected { return .Stale }
         let related_id = related ?? 0
+        let removing_blocker = action == "remove_prerequisite" || (action == "add_prerequisite" && !(blocking ?? true))
+        let was_blocking = removing_blocker && tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM card_prerequisites link JOIN cards pre ON pre.id = link.prerequisite_id WHERE link.card_id = $id AND link.prerequisite_id = $related_id AND link.blocking AND pre.status <> 'done')")?
         if action == "set_parent" || action == "add_prerequisite" {
             let update_prerequisite = action == "add_prerequisite" && blocking is .Some
             let linkable: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM cards WHERE project_id = $pid AND id = $related_id AND (archived_at IS NULL OR ($update_prerequisite AND EXISTS (SELECT 1 FROM card_prerequisites WHERE card_id = $id AND prerequisite_id = $related_id))))")?
@@ -117,6 +119,7 @@ pub fn change_relationship(project: str, id: i64, expected: i64, action: str, re
         let by = actor_name(actor)
         let detail = "${action}:${related_id}"
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'relationship_changed', $by, $detail)")?
+        if was_blocking { let _ = tx.exec(record_unblocked(id, by))? }
         let columns = sql.frag(CARD_COLUMNS)
         let card: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(card)
@@ -344,6 +347,10 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_sta
         let by = actor_name(actor)
         let detail = "${card.status}->${target}"
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'moved', $by, $detail)")?
+        if card.status != target && target == "ready" { let _ = tx.exec(record_ready(id, by))? }
+        if card.status != target && target == "done" {
+            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) SELECT c.id, 'unblocked', $by, c.status FROM card_prerequisites affected JOIN cards c ON c.id = affected.card_id WHERE affected.prerequisite_id = $id AND affected.blocking AND c.project_id = $pid AND c.archived_at IS NULL AND ${no_card_blockers()} ORDER BY c.id")?
+        }
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Moved(changed)
     })?
@@ -559,6 +566,7 @@ pub fn restore_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let detail = "rank:${rank}"
         let by = actor_name(actor)
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'restored', $by, $detail)")?
+        if status == "ready" { let _ = tx.exec(record_ready(id, by))? }
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
     })?
@@ -638,10 +646,10 @@ pub fn resolve_attention(project: str, id: i64, answer: str, expected: i64, _now
         let current: Option<i64> = tx.scalar_opt<i64>(sql"SELECT version FROM cards WHERE project_id = $pid AND id = $id AND archived_at IS NULL FOR UPDATE")?
         let .Some(version) = current else { return .CardMissing }
         if version != expected { return .Stale }
-        let changed_count = tx.exec(sql"UPDATE attention_requests SET resolved_by = 'owner', answer = $answer, resolved_at = CURRENT_TIMESTAMP WHERE card_id = $id AND resolved_at IS NULL")?
-        if changed_count == 0 { return .NoneOpen }
+        let .Some(was_blocking) = tx.scalar_opt<bool>(sql"UPDATE attention_requests SET resolved_by = 'owner', answer = $answer, resolved_at = CURRENT_TIMESTAMP WHERE card_id = $id AND resolved_at IS NULL RETURNING blocking")? else { return .NoneOpen }
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id")?
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_resolved', 'owner', $answer)")?
+        if was_blocking { let _ = tx.exec(record_unblocked(id, "owner"))? }
         let columns = sql.frag(CARD_COLUMNS)
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)

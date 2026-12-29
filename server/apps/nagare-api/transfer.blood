@@ -216,6 +216,7 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
                 let blocking = p.blocking ?? true
                 let _ = tx.exec(sql"INSERT INTO card_prerequisites (card_id, prerequisite_id, blocking) VALUES ($id, $prerequisite_id, $blocking)")?
             }
+            if (card.status ?? "new") == "ready" { let _ = tx.exec(record_ready(id, by))? }
             for item in card.checklist ?? [] {
                 let text = item.text
                 let checked = item.checked ?? false

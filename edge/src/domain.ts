@@ -186,3 +186,19 @@ export interface ProjectActivity {
   nextBefore: string | null;
   latestEventId: string | null;
 }
+
+export interface ProjectChange {
+  id: string;
+  cardId: string | null;
+  kind: string;
+  actor: "owner" | "agent";
+  fromStatus: CardStatus | null;
+  status: CardStatus | null;
+  createdAt: string;
+}
+
+export interface ProjectChanges {
+  events: ProjectChange[];
+  cursor: string;
+  hasMore: boolean;
+}

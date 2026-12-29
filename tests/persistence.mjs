@@ -80,4 +80,12 @@ const ordered = await fetch("http://127.0.0.1:8080/api/v1/projects/lane-workflow
 });
 assert.equal(ordered.status, 200);
 assert.deepEqual((await ordered.json()).lanes, ["Review", "Alpha", "Beta"]);
-console.log("Cards, relationships, checklists, attention history, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");
+const changes = await fetch("http://127.0.0.1:8080/api/v1/projects/event-delivery/changes?after=0", {
+    headers: importHeaders,
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(changes.status, 200);
+const { events } = await changes.json();
+assert.ok(events.some(event => event.kind === "ready"));
+assert.ok(events.some(event => event.kind === "unblocked" && event.status === "ready"));
+console.log("Project events, cards, relationships, checklists, attention history, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");

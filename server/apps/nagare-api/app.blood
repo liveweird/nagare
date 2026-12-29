@@ -34,6 +34,7 @@ priv fn dispatch(route: RouteSpec, req: http.Request, owner_token: str, agent_to
         .GetBoard => get_board(principal, req)?,
         .GetOverview => overview_handler(principal, req)?,
         .GetActivity => board_activity_handler(principal, req)?,
+        .GetChanges => changes_handler(principal, req)?,
         .ListLanes => list_lanes_handler(principal, req)?,
         .ReorderLanes => reorder_lanes_handler(principal, req)?,
         .MergeLanes => merge_lanes_handler(principal, req)?,

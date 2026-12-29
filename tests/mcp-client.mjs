@@ -41,3 +41,51 @@ export async function connectMcp(origin, token) {
     await rpc({ method: "notifications/initialized" });
     return rpc;
 }
+
+// Events use the per-request capabilities of the 2026-07-28 protocol.
+// Keep the older initialize-based client above to exercise both revisions.
+export async function eventRequest(origin, token, method, params = {}, signal) {
+    const protocol = "2026-07-28";
+    const response = await fetch(origin + "/mcp", {
+        method: "POST",
+        headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol,
+            "Mcp-Method": method,
+            ...(params.name ? { "Mcp-Name": params.name } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: {
+            "io.modelcontextprotocol/protocolVersion": protocol,
+            "io.modelcontextprotocol/clientInfo": { name: "nagare-events-test", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/events": {} } },
+        } } }),
+        signal: signal ?? AbortSignal.timeout(10_000),
+    });
+    if (method === "events/stream" && response.headers.get("content-type")?.startsWith("text/event-stream")) {
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        return async () => {
+            for (;;) {
+                const end = buffer.indexOf("\n\n");
+                if (end === -1) {
+                    const { value, done } = await reader.read();
+                    assert.equal(done, false, "Unexpected end of MCP event stream");
+                    buffer = (buffer + value).replaceAll("\r\n", "\n");
+                    continue;
+                }
+                const frame = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                const data = frame.split("\n").find(line => line.startsWith("data:"));
+                if (data) return JSON.parse(data.slice(5));
+            }
+        };
+    }
+    const body = await response.text();
+    const json = response.headers.get("content-type")?.startsWith("text/event-stream")
+        ? body.split("\n").find(line => line.startsWith("data:")).slice(5) : body;
+    const message = JSON.parse(json);
+    if (!message.error) assert.equal(response.status, 200, body);
+    return message;
+}
