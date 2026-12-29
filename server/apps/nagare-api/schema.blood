@@ -12,6 +12,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 7, name: "project_lane_order", up: PROJECT_LANE_ORDER },
         sql.Migration { version: 8, name: "card_relationships_checklist", up: CARD_RELATIONSHIPS_CHECKLIST },
         sql.Migration { version: 9, name: "project_portability", up: PROJECT_PORTABILITY },
+        sql.Migration { version: 10, name: "feedback_status", up: FEEDBACK_STATUS },
     ]
 }
 
@@ -161,4 +162,24 @@ CREATE TABLE structured_imports (
     card_ids JSONB NOT NULL CHECK (jsonb_typeof(card_ids) = 'array'),
     PRIMARY KEY (project_id, request_id)
 );
+"#
+
+priv const FEEDBACK_STATUS: str = r#"
+ALTER TABLE cards DROP CONSTRAINT cards_status_check;
+ALTER TABLE cards ADD CONSTRAINT cards_status_check
+    CHECK (status IN ('new', 'accepted', 'ready', 'in_progress', 'on_hold', 'feedback', 'releasing', 'done'));
+
+-- Release now requires owner approval. Same-status reorders do not grant it.
+UPDATE cards AS c
+SET status = 'feedback', status_since = CURRENT_TIMESTAMP,
+    version = c.version + 1, updated_at = GREATEST(c.updated_at, CURRENT_TIMESTAMP)
+WHERE c.status = 'releasing' AND (
+    SELECT e.actor FROM card_events AS e
+    WHERE e.card_id = c.id AND (
+        (e.kind = 'moved' AND split_part(e.detail, '->', 2) = 'releasing'
+            AND split_part(e.detail, '->', 1) <> 'releasing')
+        OR (e.kind = 'created' AND e.detail = 'releasing')
+    )
+    ORDER BY e.id DESC LIMIT 1
+) IS DISTINCT FROM 'owner';
 "#

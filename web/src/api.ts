@@ -134,6 +134,10 @@ export class NagareApi {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`);
   }
 
+  getCard(project: string, cardId: string, signal?: AbortSignal): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}`, { signal });
+  }
+
   exportProject(project: string): Promise<unknown> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/export`);
   }
@@ -257,10 +261,10 @@ export class NagareApi {
     });
   }
 
-  moveCard(project: string, card: Card, status: Status, beforeCardId?: string): Promise<Card> {
+  moveCard(project: string, card: Card, status: Status, beforeCardId?: string, feedback?: string): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/move`, {
       method: "POST",
-      body: JSON.stringify({ status, expectedVersion: card.version, ...(beforeCardId ? { beforeCardId } : {}) }),
+      body: JSON.stringify({ status, expectedVersion: card.version, ...(beforeCardId ? { beforeCardId } : {}), ...(feedback ? { feedback } : {}) }),
     });
   }
 

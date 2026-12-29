@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.0 (2026-12-29)
+
+### Added
+
+- Agents send finished work to **Feedback**. The owner can send it back to **Ready** with a note, approve **Release**, mark it **Done**, or archive it. Rework notes save with the status change.
+- Drag cards between columns or use **Move card** in the details panel.
+- Bookmark board and card URLs. Card details include **Copy link**.
+- Set per-board column colors in **Project tools**. Cards pick up the tint of their current column.
+
+### Changed
+
+- **Releasing** is now **Release**. The API and MCP continue to use `releasing`. Agents can move cards into **Done** from **Release** after completing the project’s release procedure.
+- Board actions have consistent labels and icons, and import and export are grouped together. Collapsed columns show vertical labels.
+- Primary buttons have stronger dark-mode contrast. Task details keep keyboard focus inside the panel on narrow screens.
+
+### Upgrading from 0.6.2
+
+Back up the database, run `make up`, and then run `make open`. The migration moves legacy Releasing cards whose latest entry was by an agent or lacks approval history to Feedback for owner review. Cards last moved into Releasing by the owner stay in Release.
+
 ## 0.6.2 (2026-12-29)
 
 ### Changed

@@ -204,11 +204,24 @@ pub fn comment_response(row: CommentRow) -> CommentResponse {
 
 pub fn valid_status(status: str) -> bool {
     status == "new" || status == "accepted" || status == "ready" || status == "in_progress" ||
-        status == "on_hold" || status == "releasing" || status == "done"
+        status == "on_hold" || status == "feedback" || status == "releasing" || status == "done"
 }
 
-pub fn may_move(actor: Actor, from: str, to: str) -> bool {
-    valid_status(to) && (actor == .Owner || from == to || (from != "new" && to != "accepted"))
+@derive(Copy, Eq, Show)
+pub enum MoveRestriction { InvalidStatus, AcceptanceRequired, FeedbackReserved, ReleaseApprovalRequired, ReleaseRequired }
+
+pub fn move_restriction(actor: Actor, from: str, to: str) -> Option<MoveRestriction> {
+    if !valid_status(to) { return .Some(.InvalidStatus) }
+    if actor == .Owner || from == to { return .None }
+    if from == "feedback" { return .Some(.FeedbackReserved) }
+    if from == "new" || to == "accepted" { return .Some(.AcceptanceRequired) }
+    if to == "releasing" { return .Some(.ReleaseApprovalRequired) }
+    if to == "done" && from != "releasing" { return .Some(.ReleaseRequired) }
+    .None
+}
+
+pub fn may_change_archived_state(actor: Actor, status: str) -> bool {
+    actor == .Owner || status != "feedback"
 }
 
 @derive(Copy, Eq, Show)

@@ -64,6 +64,7 @@ priv struct MoveRequest {
     @std.Json(rename: "expectedVersion") expected_version: i64,
     @std.Json(rename: "expectedStatus") expected_status: Option<str>,
     @std.Json(rename: "beforeCardId") before_card_id: Option<str>,
+    feedback: Option<str>,
 }
 
 @derive(std.Json)
@@ -375,6 +376,7 @@ priv fn archive_change_handler(principal: Principal, req: http.Request, archive:
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
         .Stale => conflict("stale-card", "The card changed since it was read"),
+        .FeedbackReserved => forbidden("Only the owner can archive or restore a card in Feedback"),
         .AttentionOpen => conflict("attention-open", "A card with an open attention request cannot be archived"),
         .AlreadyArchived => conflict("card-already-archived", "The card is already archived"),
         .NotArchived => conflict("card-not-archived", "The card is not archived"),
@@ -415,7 +417,15 @@ pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Respon
         .Ok(value) => value,
         .Err(()) => return bad_request("beforeCardId is invalid"),
     }
-    move_response(move_card(project, id, body.status, body.expected_version, expected_status, before, principal.actor, now_ms())?)
+    let feedback: Option<str> = match body.feedback {
+        .Some(value) => {
+            if principal.actor != .Owner { return forbidden("Only the owner can send revision feedback") }
+            let .Some(message) = clean_message(value, 4000) else { return bad_request("Feedback must contain 1 to 4000 characters") }
+            .Some(message)
+        },
+        .None => .None,
+    }
+    move_response(move_card(project, id, body.status, body.expected_version, expected_status, before, feedback, principal.actor, now_ms())?)
 }
 
 pub fn reorder_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -460,6 +470,7 @@ pub fn merge_card_handler(principal: Principal, req: http.Request) -> http.Respo
         .SourceMissing => not_found("No such source card"),
         .SameCard => bad_request("sourceCardId must identify a different card"),
         .Stale => conflict("stale-card", "A card changed since it was read"),
+        .SourceFeedbackReserved => forbidden("Only the owner can merge away a card in Feedback"),
         .SourceAttentionOpen => conflict("source-attention-open", "The source card has an unresolved attention request"),
         .SourcePrerequisiteBlocked => conflict("source-prerequisite-blocked", "The incomplete source is a prerequisite of an active card"),
         .DescriptionTooLong => conflict("merged-description-too-long", "The merged description would exceed 4000 characters"),
@@ -590,7 +601,14 @@ priv fn move_response(outcome: MoveCard) -> http.Response {
         .BeforeMissing => conflict("placement-changed", "The destination card is not in the requested status"),
         .Stale => conflict("stale-card", "The card changed since it was read"),
         .WrongStatus => conflict("unexpected-card-status", "The card is not in the expected status"),
-        .AcceptanceRequired => forbidden("Only the owner can move a card out of New or into Accepted"),
+        .Restricted(reason) => match reason {
+            .InvalidStatus => bad_request("The status is invalid"),
+            .AcceptanceRequired => forbidden("Only the owner can move a card out of New or into Accepted"),
+            .FeedbackReserved => forbidden("Only the owner can move a card out of Feedback"),
+            .ReleaseApprovalRequired => forbidden("Only the owner can approve a card for Release"),
+            .ReleaseRequired => forbidden("Move the card to Feedback for owner review before completing it"),
+        },
+        .InvalidFeedback => bad_request("Feedback can only be sent when the owner moves a card from Feedback to Ready"),
         .FeedbackBlocked => conflict("owner-feedback-required", "The card has a blocking question for the owner"),
         .PrerequisiteBlocked => conflict("prerequisite-incomplete", "Complete the card's prerequisites before moving it into this status"),
     }

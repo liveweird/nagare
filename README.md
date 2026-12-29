@@ -22,11 +22,17 @@ Back up the database before upgrading. Run `make up` with the newer code to appl
 
 ## Use the board
 
-Choose **Import Markdown** from a project board to preview a pasted backlog or file before adding its new cards. Choose **Import JSON** for structured card data or **Export JSON** to download the project and its history. Open a card to edit its details, link prerequisites and subtasks, manage checklist items, or read and add comments. Handle questions in **Needs you**. Archive individual cards from their details, and use **Archive** on the project board to read their history or restore them.
+Use **Import / export** on a project board to preview a Markdown backlog, import structured JSON, or download the project and its history. Open a card to edit its details, link prerequisites and subtasks, manage checklist items, or read and add comments. Handle questions in **Needs you**. Archive individual cards from their details, and use **Archive** on the project board to read their history or restore them.
 
-Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent or subtask. **Move card** supports reordering, and **Card workflows** supports merging and splitting cards.
+Bookmark the browser address when a board or card is open, or choose **Copy link** in a card’s details. Card links use the card ID, so the same link opens the card after a move or archive. Sign in to Nagare to open a saved link.
+
+Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent or subtask. Drag a card to another column or use **Move card** in its details to change status. **Move card** also supports reordering, and **Card workflows** supports merging and splitting cards.
+
+Agents put finished work in **Feedback**. As the owner, return it to **Ready** with a note for the agent, move it to **Release** to approve the project’s release procedure, or move it straight to **Done** if a release is unnecessary. To abandon a card in Feedback, use **Archive card**.
 
 Turn on **Relationship lines** beside **Project tools** to see arrows between visible cards. Solid arrows point from blocking prerequisites to dependent cards, dashed arrows show advisory prerequisites, and dotted arrows point from parents to subtasks. Open a card to highlight its connections. Expand a collapsed lane or status to see its arrows. Lines start off and the browser remembers your choice.
+
+Choose **Project tools → Column colors** to set a color for each status on the current board. The color appears in the column header and tints its cards. The browser saves these choices for that board. Use **Reset column colors** to restore the defaults.
 
 Open the **Owner** menu and choose **Appearance** to set **System**, **Light**, or **Dark**. Nagare remembers the choice in this browser.
 

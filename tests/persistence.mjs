@@ -88,4 +88,26 @@ assert.equal(changes.status, 200);
 const { events } = await changes.json();
 assert.ok(events.some(event => event.kind === "ready"));
 assert.ok(events.some(event => event.kind === "unblocked" && event.status === "ready"));
-console.log("Project events, cards, relationships, checklists, attention history, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");
+
+const reviewBoard = await fetch("http://127.0.0.1:8080/api/v1/projects/feedback-archive-check/board", {
+    headers: importHeaders,
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(reviewBoard.status, 200);
+const waitingForOwner = (await reviewBoard.json()).cards.find((card) => card.title === "Await an owner cancellation decision");
+assert.equal(waitingForOwner?.status, "feedback");
+
+const handoffProject = "http://127.0.0.1:8080/api/v1/projects/agent-status-check";
+const releaseBoard = await fetch(handoffProject + "/board", { headers: importHeaders, signal: AbortSignal.timeout(10_000) });
+assert.equal(releaseBoard.status, 200);
+const shipped = (await releaseBoard.json()).cards.find((card) => card.title === "Ship the update");
+assert.equal(shipped?.status, "done");
+const reviewComments = await fetch(handoffProject + "/cards/" + shipped.id + "/comments", {
+    headers: importHeaders,
+    signal: AbortSignal.timeout(10_000),
+});
+assert.equal(reviewComments.status, 200);
+assert.deepEqual((await reviewComments.json()).comments.map(({ body, author }) => ({ body, author })), [
+    { body: "Cover the rollback path before releasing.", author: "owner" },
+]);
+console.log("Project events, cards, relationships, checklists, attention history, feedback, comments, import receipts, agent credential metadata, and lane order survived recreating the containers.");

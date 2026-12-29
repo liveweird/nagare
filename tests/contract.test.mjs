@@ -777,21 +777,24 @@ async function workflowFixture(slug, name) {
     return { params, token, create };
 }
 
-test("scoped agents move accepted work and respect acceptance and feedback gates", async () => {
+test("owner acceptance, feedback, and release gates govern HTTP and MCP moves", async () => {
     const { params, token, create } = await workflowFixture("agent-status-check", "Agent status check");
     const idea = await create("Ship the update", "Delivery");
     const cardParams = { ...params, id: idea.id };
     const rpc = await connectMcp(origin, token);
     let id = 2;
     const invoke = (name, args) => rpc({
-        id: id++, method: "tools/call", params: { name, arguments: { ...params, cardId: idea.id, ...args } },
+        id: id++, method: "tools/call", params: { name, arguments: { ...params, ...args } },
     });
     const move = async (card, status) => {
-        const result = await invoke("move_card", { status, expectedVersion: card.version });
+        const result = await invoke("move_card", { cardId: card.id, status, expectedVersion: card.version });
         assert.notEqual(result.isError, true, JSON.stringify(result));
         assert.equal(result.structuredContent.status, status);
         return result.structuredContent;
     };
+    const moveAs = (actor, card, status, responseStatus = 200, extra = {}) => call("POST", cardPath + "/move", {
+        token: actor, status: responseStatus, params: cardParams, body: { status, expectedVersion: card.version, ...extra },
+    });
     const question = (card, blocking) => call("POST", cardPath + "/attention", {
         token, params: cardParams, body: { expectedVersion: card.version, question: "Can we release today?", blocking },
     });
@@ -800,33 +803,105 @@ test("scoped agents move accepted work and respect acceptance and feedback gates
     });
 
     for (const status of ["accepted", "ready"]) {
-        const denied = await invoke("move_card", { status, expectedVersion: idea.version });
+        const denied = await invoke("move_card", { cardId: idea.id, status, expectedVersion: idea.version });
         assert.equal(denied.isError, true);
         assert.match(denied.content[0].text, /Only the owner/);
     }
-    const accepted = await call("POST", cardPath + "/move", {
-        token: owner, params: cardParams, body: { status: "accepted", expectedVersion: idea.version },
-    });
-    const premature = await invoke("start_card", { expectedVersion: accepted.version });
+    const accepted = await moveAs(owner, idea, "accepted");
+    const premature = await invoke("start_card", { cardId: idea.id, expectedVersion: accepted.version });
     assert.equal(premature.isError, true);
     assert.match(premature.content[0].text, /expected status/);
     const ready = await move(accepted, "ready");
-    const started = await invoke("start_card", { expectedVersion: ready.version });
+    const started = await invoke("start_card", { cardId: idea.id, expectedVersion: ready.version });
     assert.notEqual(started.isError, true, JSON.stringify(started));
     assert.equal(started.structuredContent.status, "in_progress");
+
+    await moveAs(token, started.structuredContent, "done", 403);
+    const deniedRelease = await invoke("move_card", {
+        cardId: idea.id, status: "releasing", expectedVersion: started.structuredContent.version,
+    });
+    assert.equal(deniedRelease.isError, true);
+
     const held = await move(started.structuredContent, "on_hold");
     const nonblocking = await question(held, false);
-    const releasing = await move(nonblocking, "releasing");
-    assert.deepEqual(releasing.attention, nonblocking.attention);
-    const blocked = await question(await resolve(releasing), true);
-    const rejected = await call("POST", cardPath + "/move", {
-        token, params: cardParams, status: 409, body: { status: "done", expectedVersion: blocked.version },
-    });
+    const feedback = await move(nonblocking, "feedback");
+    assert.deepEqual(feedback.attention, nonblocking.attention);
+    const waiting = await resolve(feedback);
+    for (const status of ["new", "accepted", "ready", "in_progress", "on_hold", "releasing", "done"]) {
+        await moveAs(token, waiting, status, 403);
+    }
+    const reviewQueue = await invoke("list_cards", { status: "feedback" });
+    assert.deepEqual(reviewQueue.structuredContent.cards.map(({ id }) => id), [idea.id]);
+    const filtered = await call("GET", projectPath + "/cards", { token, params, query: { status: "feedback" } });
+    assert.deepEqual(filtered.cards.map(({ id }) => id), [idea.id]);
+
+    const changesPath = projectPath + "/changes";
+    const { cursor } = await call("GET", changesPath, { token, params });
+    const note = "Cover the rollback path before releasing.";
+    await moveAs(owner, waiting, "ready", 400, { feedback: "  " });
+    await moveAs(owner, waiting, "ready", 409, { feedback: note, beforeCardId: idea.id });
+    await moveAs(owner, waiting, "releasing", 400, { feedback: note });
+    const readComments = () => call("GET", commentsPath, { token, params: cardParams });
+    assert.deepEqual((await readComments()).comments, []);
+    const rework = await moveAs(owner, waiting, "ready", 200, { feedback: "  " + note + "\n" });
+    assert.equal(rework.commentCount, 1);
+    await moveAs(owner, waiting, "ready", 409, { feedback: note });
+    assert.deepEqual((await readComments()).comments.map(({ body, author }) => ({ body, author })), [
+        { body: note, author: "owner" },
+    ]);
+    const { events } = await call("GET", changesPath, { token, params, query: { after: cursor } });
+    assert.deepEqual(events.map(({ kind, actor, cardId }) => ({ kind, actor, cardId })), [
+        { kind: "comment_added", actor: "owner", cardId: idea.id },
+        { kind: "moved", actor: "owner", cardId: idea.id },
+        { kind: "ready", actor: "owner", cardId: idea.id },
+    ]);
+
+    const submitted = await move(await move(rework, "in_progress"), "feedback");
+    const pollStatus = async (cursor) => {
+        const result = await eventRequest(origin, token, "events/poll", {
+            name: "card.status_changed", arguments: { ...params, cardId: idea.id, actor: "owner" },
+            ...(cursor ? { cursor } : {}),
+        });
+        assert.ok(result.result, JSON.stringify(result));
+        return result.result;
+    };
+    const approvalStart = await pollStatus();
+    const releasing = await moveAs(owner, submitted, "releasing");
+    const approval = await pollStatus(approvalStart.cursor);
+    assert.deepEqual(approval.events.map(({ data }) => data), [
+        { ...params, cardId: idea.id, actor: "owner", kind: "moved", fromStatus: "feedback", status: "releasing" },
+    ]);
+    const blocked = await question(releasing, true);
+    const rejected = await moveAs(token, blocked, "done", 409);
     assert.equal(rejected.type, "urn:nagare:problem:owner-feedback-required");
     const done = await move(await resolve(blocked), "done");
     assert.equal(done.lastAnswer, "Release today.");
-    const outside = await invoke("move_card", { project, status: "ready", expectedVersion: done.version });
+    const outside = await invoke("move_card", { project, cardId: idea.id, status: "ready", expectedVersion: done.version });
     assert.equal(outside.isError, true);
+});
+
+test("only the owner can archive, merge away, or restore a card in Feedback", async () => {
+    const { params, token, create } = await workflowFixture("feedback-archive-check", "Feedback archive check");
+    const card = await create("Await an owner cancellation decision", "Delivery");
+    const destination = await create("Keep the delivery follow-up", "Delivery");
+    const cardParams = { ...params, id: card.id };
+    const write = (route, actor, body, status = 200, target = cardParams) => call("POST", cardPath + route, {
+        token: actor, params: target, status, body,
+    });
+    const reviewed = await write("/move", owner, { status: "feedback", expectedVersion: card.version });
+    const reordered = await write("/move", token, { status: "feedback", expectedVersion: reviewed.version });
+    assert.equal(reordered.status, "feedback");
+    await write("/archive", token, { expectedVersion: reordered.version }, 403);
+    await write("/merge", token, {
+        expectedVersion: destination.version, sourceCardId: card.id, sourceExpectedVersion: reordered.version,
+    }, 403, { ...params, id: destination.id });
+    const archived = await write("/archive", owner, { expectedVersion: reordered.version });
+    assert.equal(archived.status, "feedback");
+    assert.ok(archived.archivedAt);
+    await write("/restore", token, { expectedVersion: archived.version }, 403);
+    const restored = await write("/restore", owner, { expectedVersion: archived.version });
+    assert.equal(restored.status, "feedback");
+    assert.equal(restored.archivedAt, null);
 });
 
 test("scoped agents edit, reorder, merge, split, and browse cards with retained history", async () => {
@@ -1005,7 +1080,7 @@ test("structured import, export, and scoped archive preserve external identity a
         { ref: "done", title: "Completed milestone", completed: true, archived: true },
         { ref: "hold", title: "Paused milestone", status: "on_hold" },
         { ref: "running", title: "In progress milestone", status: "in_progress" },
-        { ref: "releasing", title: "Releasing milestone", status: "releasing" },
+        { ref: "feedback", title: "Feedback milestone", status: "feedback" },
     ];
     const requestId = "structured-test";
     const receipt = await tool("import_structured_cards", { requestId, cards });
@@ -1013,6 +1088,18 @@ test("structured import, export, and scoped archive preserve external identity a
     assert.deepEqual(await call("POST", structuredPath, {
         token: scoped, params, body: { requestId, cards },
     }), receipt);
+    const releaseImport = {
+        requestId: "structured-release",
+        cards: [
+            { ref: "ordinary", title: "Another milestone" },
+            { ref: "release", title: "Release milestone", status: "releasing" },
+        ],
+    };
+    await call("POST", structuredPath, { token: scoped, status: 403, params, body: releaseImport });
+    const beforeApproval = await call("GET", projectPath + "/board", { token: scoped, params });
+    assert.ok(beforeApproval.cards.every(({ title }) => title !== "Another milestone"));
+    const releaseReceipt = await call("POST", structuredPath, { token: owner, status: 201, params, body: releaseImport });
+    assert.deepEqual(await tool("import_structured_cards", releaseImport), releaseReceipt);
     await call("POST", structuredPath, {
         token: scoped, status: 409, params, body: { requestId, cards: [{ ref: "different", title: "Different payload" }] },
     });
@@ -1077,7 +1164,7 @@ test("structured import, export, and scoped archive preserve external identity a
     const exported = await call("GET", exportPath, { token: scoped, params });
     assert.deepEqual(await tool("export_project"), exported);
     assert.equal(exported.formatVersion, 1);
-    assert.equal(exported.cards.length, cards.length);
+    assert.equal(exported.cards.length, cards.length + releaseImport.cards.length);
     assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).comments[0].body, "Retain this comment in the export.");
     assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).attention[0].answer, "Yes, include it.");
     assert.ok(exported.activity.some(({ actor, kind }) => actor === "agent" && kind === "archived"));
@@ -1087,7 +1174,10 @@ test("structured import, export, and scoped archive preserve external identity a
     const copy = await call("POST", structuredPath, {
         token: owner, status: 201, params: { project: destination }, body: { requestId: "from-export", cards: exported.cards },
     });
-    assert.equal(copy.cardIds.length, cards.length);
+    assert.equal(copy.cardIds.length, exported.cards.length);
+    const copiedBoard = await call("GET", projectPath + "/board", { token: owner, params: { project: destination } });
+    assert.ok(copiedBoard.cards.some(({ title, status }) => title === "Feedback milestone" && status === "feedback"));
+    assert.ok(copiedBoard.cards.some(({ title, status }) => title === "Release milestone" && status === "releasing"));
     const copied = await call("GET", externalPath, { token: owner, params: { project: destination }, query: { externalId } });
     assert.notEqual(copied.id, card.id);
     assert.equal(copied.status, archived.status);
