@@ -150,7 +150,7 @@ export function CardDependencies({ api, project, card, board, archived, onOpen, 
         </div>
         {error?.section === "relationships" && <p className="form-error" role="alert">{error.message}</p>}
         <div ref={editor} id={linkId} hidden={!linkType} className="link-editor" onKeyDown={(event) => {
-          if (event.key === "Escape") { event.stopPropagation(); if (!busy) closePicker(); }
+          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) closePicker(); }
         }}>
           {linkType && <>
             <fieldset disabled={busy}>
@@ -177,7 +177,7 @@ export function CardDependencies({ api, project, card, board, archived, onOpen, 
         </div>
         {blockedCount > 0 && (
           <p className="dependency-blocked">
-            Waiting on {blockedCount} prerequisite{blockedCount === 1 ? "" : "s"} before In progress, Releasing, or Done.
+            Waiting on {blockedCount} prerequisite{blockedCount === 1 ? "" : "s"} before {STATUS_LABEL.in_progress}, {STATUS_LABEL.releasing}, or {STATUS_LABEL.done}.
           </p>
         )}
         {!linkType && !parent && !children.length && !prerequisites.length && !dependents.length &&

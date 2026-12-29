@@ -59,7 +59,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    await user.click(await screen.findByRole("link", { name: "Open Choose release window" }));
     expect(screen.getByRole("complementary", { name: "Card details: Choose release window" })).toBeInTheDocument();
     expect(screen.getByText("Can this ship on Friday?")).toBeInTheDocument();
 
@@ -79,6 +79,56 @@ describe("Nagare board handoff", () => {
     expect(screen.queryByText("Choose release window")).not.toBeInTheDocument();
   });
 
+  it("prepares a Feedback to Ready drop and sends the note only when confirmed", async () => {
+    let card: Card = { ...readyCard, status: "feedback", attention: null };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path.endsWith("/board")) return json({ cards: [card] });
+      if (path.endsWith("/comments")) return json({ comments: [], nextBefore: null });
+      if (path.endsWith("/move")) {
+        card = { ...card, status: "ready", version: card.version + 1 };
+        return json(card);
+      }
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    const source = (await screen.findByRole("link", { name: `Open ${card.title}` })).closest("[data-board-card]")!;
+    const target = screen.getByRole("heading", { name: "Ready" }).closest("header")!;
+    function dropOnReady() {
+      const dataTransfer = new DataTransfer();
+      fireEvent.dragStart(source, { dataTransfer });
+      fireEvent.dragOver(target, { dataTransfer });
+      expect(target).toHaveAttribute("data-drop-target");
+      fireEvent.drop(target, { dataTransfer });
+      expect(target).not.toHaveAttribute("data-drop-target");
+    }
+    dropOnReady();
+    const firstView = await screen.findByRole("complementary", { name: `Card details: ${card.title}` });
+    await user.click(within(firstView).getByRole("button", { name: "Close card details" }));
+    await waitFor(() => expect(firstView).not.toBeInTheDocument());
+
+    dropOnReady();
+    const details = await screen.findByRole("complementary", { name: `Card details: ${card.title}` });
+    const feedback = within(details).getByLabelText("Feedback (optional)");
+    expect(within(details).getByRole("combobox", { name: "Status" })).toHaveValue("ready");
+    expect(feedback).toHaveFocus();
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/move"))).toBe(false);
+
+    await user.type(feedback, "Check the empty state.");
+    await user.click(within(details).getByRole("button", { name: "Move card" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      "/api/v1/projects/aleph/cards/card-ready/move",
+      expect.objectContaining({ body: JSON.stringify({ status: "ready", expectedVersion: 4, feedback: "Check the empty state." }) }),
+    ));
+    await waitFor(() => expect(feedback).not.toBeInTheDocument());
+  });
+
   it("validates a credential before revealing workspace data", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ detail: "Owner token is invalid" }, 401)));
     const user = userEvent.setup();
@@ -90,6 +140,77 @@ describe("Nagare board handoff", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Owner token is invalid");
     expect(screen.getByLabelText("Owner token")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Nagare navigation" })).not.toBeInTheDocument();
+  });
+
+  it("uses native board and task links and restores the selection with browser history", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }, { slug: "beta", name: "Beta" }] });
+      if (path === "/api/v1/projects/aleph/board") return json({ cards: [] });
+      if (path === "/api/v1/projects/beta/board") return json({ cards: [readyCard] });
+      if (path.endsWith("/comments")) return json({ comments: [], nextBefore: null });
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await screen.findByRole("heading", { name: "Aleph" });
+    expect(window.location.pathname).toBe("/boards/aleph");
+
+    const projectLink = screen.getByRole("link", { name: "Beta" });
+    expect(projectLink).toHaveAttribute("href", "/boards/beta");
+    await user.click(projectLink);
+    const task = await screen.findByRole("link", { name: `Open ${readyCard.title}` });
+    const taskPath = `/boards/beta/cards/${readyCard.id}`;
+    expect(task).toHaveAttribute("href", taskPath);
+    await user.click(task);
+    const details = screen.getByRole("complementary", { name: `Card details: ${readyCard.title}` });
+    expect(window.location.pathname).toBe(taskPath);
+    await user.click(within(details).getByRole("button", { name: "Copy link" }));
+    expect(await navigator.clipboard.readText()).toBe(`${window.location.origin}${taskPath}`);
+
+    window.history.back();
+    await waitFor(() => expect(details).not.toBeInTheDocument());
+    expect(window.location.pathname).toBe("/boards/beta");
+    expect(task).toHaveFocus();
+    window.history.forward();
+    await screen.findByRole("complementary", { name: `Card details: ${readyCard.title}` });
+    expect(window.location.pathname).toBe(taskPath);
+    expect(fetch.mock.calls.some(([input]) => String(input) === `/api/v1/projects/beta/cards/${readyCard.id}`)).toBe(false);
+  });
+
+  it("opens a saved archived card after sign-in and closes it to the current project's archive", async () => {
+    const card = { ...readyCard, archivedAt: "2026-12-28T08:00:00Z" };
+    const taskPath = `/boards/beta/cards/${card.id}`;
+    window.history.replaceState(null, "", taskPath);
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }, { slug: "beta", name: "Beta" }] });
+      if (path === `/api/v1/projects/beta/cards/${card.id}`) return json(card);
+      if (path.endsWith("/board")) return json({ cards: [] });
+      if (path.endsWith("/archive")) return json({ cards: [card] });
+      if (path.endsWith("/comments")) return json({ comments: [], nextBefore: null });
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    const details = await screen.findByRole("complementary", { name: `Card details: ${card.title}` });
+    expect(window.location.pathname).toBe(taskPath);
+    expect(within(details).getByRole("button", { name: "Restore card" })).toBeInTheDocument();
+    expect(within(details).queryByRole("button", { name: "Edit details" })).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(`/api/v1/projects/beta/cards/${card.id}`, expect.anything());
+    expect(fetch.mock.calls.some(([input]) => String(input) === "/api/v1/projects/aleph/board")).toBe(false);
+
+    await user.click(within(details).getByRole("button", { name: "Close card details" }));
+    expect(window.location.pathname).toBe("/boards/beta/archive");
+    expect(screen.getByRole("heading", { name: "Archived cards" })).toBeInTheDocument();
   });
 
   it("redeems a local sign-in link once, restores the session, and confirms sign-out with the gateway", async () => {
@@ -272,7 +393,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    await user.click(await screen.findByRole("link", { name: "Open Choose release window" }));
     const details = within(screen.getByRole("complementary", { name: "Card details: Choose release window" }));
 
     expect(details.getByRole("heading", { name: "Release plan" })).toBeInTheDocument();
@@ -307,7 +428,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    await user.click(await screen.findByRole("link", { name: "Open Choose release window" }));
     const details = screen.getByRole("complementary", { name: "Card details: Choose release window" });
     await user.click(within(details).getByRole("button", { name: "Edit details" }));
     const description = within(details).getByLabelText("Description", { exact: true });
@@ -359,7 +480,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
+    await user.click(await screen.findByRole("link", { name: "Open Choose release window" }));
     let details = screen.getByRole("complementary", { name: "Card details: Choose release window" });
     await user.click(within(details).getByRole("button", { name: "Edit details" }));
     await user.clear(within(details).getByLabelText("Description", { exact: true }));
@@ -367,7 +488,7 @@ describe("Nagare board handoff", () => {
     await user.click(within(details).getByRole("button", { name: "Save details" }));
     await waitFor(() => expect(finishSave).toBeDefined());
 
-    await user.click(screen.getByRole("button", { name: "Open Prepare the next release" }));
+    await user.click(screen.getByRole("link", { name: "Open Prepare the next release" }));
     details = screen.getByRole("complementary", { name: "Card details: Prepare the next release" });
     expect(within(details).getByText("Second card.")).toBeInTheDocument();
     finishSave?.();
@@ -400,7 +521,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    const cardTrigger = await screen.findByRole("button", { name: "Open Check the crowded board" });
+    const cardTrigger = await screen.findByRole("link", { name: "Open Check the crowded board" });
     await user.click(cardTrigger);
     const details = screen.getByRole("complementary", { name: "Card details: Check the crowded board" });
     await user.selectOptions(within(details).getByRole("combobox", { name: "Status" }), "in_progress");
@@ -417,8 +538,8 @@ describe("Nagare board handoff", () => {
     expect(moveButton).toHaveFocus();
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("complementary", { name: "Card details: Check the crowded board" })).not.toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Open Check the crowded board" })).toHaveFocus();
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Card details: Check the crowded board" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("link", { name: "Open Check the crowded board" })).toHaveFocus());
   });
 
   it("keeps a comment draft through paging and reuses its request ID after a network failure", async () => {
@@ -457,7 +578,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Open Check the crowded board" }));
+    await user.click(await screen.findByRole("link", { name: "Open Check the crowded board" }));
     const details = screen.getByRole("complementary", { name: "Card details: Check the crowded board" });
     expect(await within(details).findByText("Latest note")).toBeInTheDocument();
     const draft = within(details).getByLabelText("Comment", { exact: true });
@@ -541,7 +662,7 @@ describe("Nagare board handoff", () => {
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Show 1 cards in Done, Milestone 1" }));
-    await user.click(await screen.findByRole("button", { name: "Open Published release notes" }));
+    await user.click(await screen.findByRole("link", { name: "Open Published release notes" }));
     let details = screen.getByRole("complementary", { name: "Card details: Published release notes" });
     const archiveAction = within(details).getByRole("button", { name: "Archive card" });
     const commentDraft = within(details).getByLabelText("Comment", { exact: true });
@@ -559,9 +680,9 @@ describe("Nagare board handoff", () => {
       body: JSON.stringify({ expectedVersion: 7 }),
     }));
 
-    await user.click(screen.getByRole("button", { name: "Archive" }));
+    await user.click(screen.getByRole("link", { name: "Archive" }));
     expect(await screen.findByRole("heading", { name: "Archived cards" })).toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Open archived Published release notes" }));
+    await user.click(await screen.findByRole("link", { name: "Open archived Published release notes" }));
     details = screen.getByRole("complementary", { name: "Card details: Published release notes" });
     expect(within(details).getByText("Release notes and migration details.")).toBeInTheDocument();
     expect(within(details).getByText("Latest answer")).toBeInTheDocument();
@@ -571,12 +692,12 @@ describe("Nagare board handoff", () => {
     expect(within(details).queryByRole("heading", { name: "Position" })).not.toBeInTheDocument();
 
     await user.click(within(details).getByRole("button", { name: "Restore card" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Open archived Published release notes" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Open archived Published release notes" })).not.toBeInTheDocument());
     expect(document.activeElement).toHaveClass("archive-main");
     expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/card-done/restore", expect.objectContaining({
       body: JSON.stringify({ expectedVersion: 8 }),
     }));
-    await user.click(screen.getByRole("button", { name: "Back to board" }));
+    await user.click(screen.getByRole("link", { name: "Back to board" }));
     expect(await screen.findByRole("button", { name: "Show 1 cards in Done, Milestone 1" })).toBeInTheDocument();
   });
 
@@ -615,7 +736,9 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Import Markdown" }));
+    const importExport = await screen.findByText("Import / export", { exact: true });
+    await user.click(importExport);
+    await user.click(screen.getByRole("button", { name: "Import Markdown" }));
     const source = screen.getByLabelText("Markdown backlog", { exact: true });
     fireEvent.change(source, { target: { value: oldSource } });
     await user.click(screen.getByRole("button", { name: "Preview" }));
@@ -637,8 +760,8 @@ describe("Nagare board handoff", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Gateway timed out");
     await user.click(screen.getByRole("button", { name: "Import 1 card" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Imported 1 card.");
-    expect(screen.getByRole("button", { name: "Import Markdown" })).toHaveFocus();
-    expect(await screen.findByRole("button", { name: "Open <b>New task</b>" })).toBeInTheDocument();
+    expect(importExport).toHaveFocus();
+    expect(await screen.findByRole("link", { name: "Open <b>New task</b>" })).toBeInTheDocument();
     expect(randomUUID).toHaveBeenCalledTimes(1);
     const commits = fetch.mock.calls.filter(([input]) => String(input).endsWith("/imports/markdown"));
     expect(commits).toHaveLength(2);
@@ -664,7 +787,8 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByRole("button", { name: "Import Markdown" }));
+    await user.click(await screen.findByText("Import / export", { exact: true }));
+    await user.click(screen.getByRole("button", { name: "Import Markdown" }));
     await user.upload(screen.getByLabelText("Or choose a Markdown file (.md or .txt)"), new File(["- [ ] From file"], "backlog.md", { type: "text/markdown" }));
     expect(await screen.findByLabelText("Markdown backlog", { exact: true })).toHaveValue("- [ ] From file");
     await user.click(screen.getByRole("button", { name: "Preview" }));

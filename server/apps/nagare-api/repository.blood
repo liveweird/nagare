@@ -315,9 +315,12 @@ priv fn append_patch_field(mut fields: str, name: str) {
     std.text.push(mut fields, name)
 }
 
-pub enum MoveCard { Moved(CardRow), ProjectMissing, CardMissing, BeforeMissing, Stale, WrongStatus, AcceptanceRequired, FeedbackBlocked, PrerequisiteBlocked }
+pub enum MoveCard {
+    Moved(CardRow), ProjectMissing, CardMissing, BeforeMissing, Stale, WrongStatus,
+    Restricted(MoveRestriction), InvalidFeedback, FeedbackBlocked, PrerequisiteBlocked,
+}
 
-pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_status: Option<str>, before: Option<i64>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
+pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_status: Option<str>, before: Option<i64>, feedback: Option<str>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -326,7 +329,8 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_sta
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
         if (expected_status ?? card.status.clone()) != card.status { return .WrongStatus }
-        if !may_move(actor, card.status, target) { return .AcceptanceRequired }
+        if move_restriction(actor, card.status, target) is .Some(reason) { return .Restricted(reason) }
+        if feedback is .Some(_) && (actor != .Owner || card.status != "feedback" || target != "ready") { return .InvalidFeedback }
         if actor == .Agent && card.status != target && (card.blocking ?? false) { return .FeedbackBlocked }
         if card.status != target && (target == "in_progress" || target == "releasing" || target == "done") {
             let blocked: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = $id AND link.blocking AND pre.status <> 'done')")?
@@ -345,6 +349,11 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_sta
         let changed_count = tx.exec(sql"UPDATE cards SET status_since = CASE WHEN status <> $target THEN CURRENT_TIMESTAMP ELSE status_since END, status = $target, rank = $rank, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
         let by = actor_name(actor)
+        if feedback is .Some(body) {
+            // Colons are reserved from public request IDs. The source version identifies this handoff.
+            let request_id = "feedback:${expected}"
+            let _ = tx.exec(sql"WITH added AS (INSERT INTO card_comments (card_id, body, author, request_id) VALUES ($id, $body, $by, $request_id) RETURNING id) INSERT INTO card_events (card_id, kind, actor, detail) SELECT $id, 'comment_added', $by, added.id::text FROM added")?
+        }
         let detail = "${card.status}->${target}"
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'moved', $by, $detail)")?
         if card.status != target && target == "ready" { let _ = tx.exec(record_ready(id, by))? }
@@ -389,7 +398,7 @@ pub struct MergeRows { pub card: CardRow, pub source: CardRow }
 
 pub enum MergeCards {
     Merged(MergeRows), ProjectMissing, CardMissing, SourceMissing, SameCard, Stale,
-    SourceAttentionOpen, SourcePrerequisiteBlocked, DescriptionTooLong, TagsTooMany, Corrupt,
+    SourceFeedbackReserved, SourceAttentionOpen, SourcePrerequisiteBlocked, DescriptionTooLong, TagsTooMany, Corrupt,
 }
 
 pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_expected: i64, replacement_description: Option<str>, replacement_tags: Option<Vec<str>>, actor: Actor, _now: i64) -> MergeCards needs { sql.Db } fails { sql.Error } {
@@ -403,6 +412,7 @@ pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_
         let source_card: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $source_id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(source) = source_card else { return .SourceMissing }
         if card.version != expected || source.version != source_expected { return .Stale }
+        if !may_change_archived_state(actor, source.status) { return .SourceFeedbackReserved }
         if source.question is .Some { return .SourceAttentionOpen }
         if source.status != "done" {
             let blocked: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS dep ON dep.id = link.card_id WHERE link.prerequisite_id = $source_id AND link.blocking AND dep.archived_at IS NULL)")?
@@ -521,7 +531,7 @@ pub fn split_card(project: str, id: i64, expected: i64, remaining_description: O
     })?
 }
 
-pub enum ArchiveChange { Changed(CardRow), ProjectMissing, CardMissing, Stale, AttentionOpen, AlreadyArchived, NotArchived }
+pub enum ArchiveChange { Changed(CardRow), ProjectMissing, CardMissing, Stale, FeedbackReserved, AttentionOpen, AlreadyArchived, NotArchived }
 
 pub fn archive_card(project: str, id: i64, expected: i64, actor: Actor) -> ArchiveChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> ArchiveChange {
@@ -531,6 +541,7 @@ pub fn archive_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
+        if !may_change_archived_state(actor, card.status) { return .FeedbackReserved }
         match archive_eligibility(card.question is .Some, card.archived_at is .Some) {
             .AlreadyArchived => return .AlreadyArchived,
             .AttentionOpen => return .AttentionOpen,
@@ -555,6 +566,7 @@ pub fn restore_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
         if card.archived_at is .None { return .NotArchived }
+        if !may_change_archived_state(actor, card.status) { return .FeedbackReserved }
         let rank = card.rank
         let status = card.status.clone()
         let occupied: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM cards WHERE project_id = $pid AND status = $status AND rank = $rank AND archived_at IS NULL)")?

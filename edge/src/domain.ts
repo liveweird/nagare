@@ -4,6 +4,7 @@ export const cardStatuses = [
   "ready",
   "in_progress",
   "on_hold",
+  "feedback",
   "releasing",
   "done",
 ] as const;

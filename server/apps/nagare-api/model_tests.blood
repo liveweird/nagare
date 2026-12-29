@@ -1,21 +1,36 @@
 namespace nagare_api
 
 test "the owner accepts new cards and agents can move accepted work" {
-    assert may_move(.Owner, "new", "accepted")
-    assert may_move(.Owner, "done", "ready")
-    assert may_move(.Agent, "new", "new")
-    assert may_move(.Agent, "accepted", "ready")
-    assert may_move(.Agent, "ready", "in_progress")
-    assert may_move(.Agent, "in_progress", "on_hold")
-    assert may_move(.Agent, "on_hold", "in_progress")
-    assert may_move(.Agent, "in_progress", "releasing")
-    assert may_move(.Agent, "in_progress", "done")
-    assert may_move(.Agent, "done", "ready")
-    assert !may_move(.Agent, "new", "accepted")
-    assert !may_move(.Agent, "new", "ready")
-    assert !may_move(.Agent, "ready", "accepted")
-    assert !may_move(.Agent, "ready", "unknown")
-    assert !may_move(.Owner, "new", "unknown")
+    assert move_restriction(.Owner, "new", "accepted") is .None
+    assert move_restriction(.Owner, "done", "ready") is .None
+    assert move_restriction(.Agent, "new", "new") is .None
+    assert move_restriction(.Agent, "accepted", "ready") is .None
+    assert move_restriction(.Agent, "ready", "in_progress") is .None
+    assert move_restriction(.Agent, "in_progress", "on_hold") is .None
+    assert move_restriction(.Agent, "on_hold", "in_progress") is .None
+    assert move_restriction(.Agent, "done", "ready") is .None
+    assert move_restriction(.Agent, "new", "accepted") == .Some(.AcceptanceRequired)
+    assert move_restriction(.Agent, "new", "ready") == .Some(.AcceptanceRequired)
+    assert move_restriction(.Agent, "ready", "accepted") == .Some(.AcceptanceRequired)
+    assert move_restriction(.Agent, "ready", "unknown") == .Some(.InvalidStatus)
+    assert move_restriction(.Owner, "new", "unknown") == .Some(.InvalidStatus)
+}
+
+test "the owner decides when reviewed work can resume, release, or close" {
+    assert move_restriction(.Agent, "in_progress", "feedback") is .None
+    assert move_restriction(.Agent, "feedback", "feedback") is .None
+    assert move_restriction(.Agent, "feedback", "ready") == .Some(.FeedbackReserved)
+    assert move_restriction(.Agent, "feedback", "releasing") == .Some(.FeedbackReserved)
+    assert move_restriction(.Agent, "feedback", "done") == .Some(.FeedbackReserved)
+    assert move_restriction(.Agent, "in_progress", "releasing") == .Some(.ReleaseApprovalRequired)
+    assert move_restriction(.Agent, "in_progress", "done") == .Some(.ReleaseRequired)
+    assert move_restriction(.Owner, "feedback", "ready") is .None
+    assert move_restriction(.Owner, "feedback", "releasing") is .None
+    assert move_restriction(.Owner, "feedback", "done") is .None
+    assert move_restriction(.Agent, "releasing", "done") is .None
+    assert may_change_archived_state(.Owner, "feedback")
+    assert !may_change_archived_state(.Agent, "feedback")
+    assert may_change_archived_state(.Agent, "done")
 }
 
 test "only active cards without open attention can be archived" {

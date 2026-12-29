@@ -376,7 +376,7 @@ paths:
       - $ref: '#/components/parameters/Project'
     post:
       operationId: importStructuredCards
-      description: Creates up to 500 cards and 5000 prerequisite links atomically within a 1 MiB JSON request. Cards retain their supplied workflow status. Identical retries return the original receipt.
+      description: Creates up to 500 cards and 5000 prerequisite links atomically within a 1 MiB JSON request. Cards retain their supplied workflow status. Only the owner can import cards into Release. Identical retries return the original receipt.
       requestBody:
         required: true
         content:
@@ -394,6 +394,7 @@ paths:
       responses:
         '201': { $ref: '#/components/responses/StructuredImportReceipt' }
         '200': { $ref: '#/components/responses/StructuredImportReceipt' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/imports/markdown/preview:
@@ -641,10 +642,11 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: archiveCard
-      description: Archives an accessible card without an open attention request. Preserves its saved rank and status age.
+      description: Archives an accessible card without an open attention request, preserving its saved rank and status age. Only the owner can archive a card in Feedback.
       requestBody: { $ref: '#/components/requestBodies/VersionedCardChange' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/restore:
@@ -653,10 +655,11 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: restoreCard
-      description: Restores an accessible archived card to its saved rank in its original status, shifting other active cards in that status as needed.
+      description: Restores an accessible archived card to its saved rank in its original status, shifting other active cards in that status as needed. Only the owner can restore a card archived in Feedback.
       requestBody: { $ref: '#/components/requestBodies/VersionedCardChange' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/move:
@@ -668,8 +671,10 @@ paths:
       description: >-
         Moves a card before the given card in the destination status, or to the end of that status.
         Only the owner can change a New card’s status or move a card into Accepted from another status.
-        A blocking feedback request reserves status changes to the owner until it is resolved.
-        Transitions to In Progress, Releasing, and Done require all direct blocking prerequisites to be Done.
+        Only the owner can move a card out of Feedback or into Release. An agent can move a card into Done only from Release.
+        The owner can attach a comment when moving a card from Feedback to Ready. The move and comment are saved together.
+        A blocking attention request reserves status changes to the owner until it is resolved.
+        Transitions to In Progress, Release, and Done require all direct blocking prerequisites to be Done.
       requestBody:
         required: true
         content:
@@ -684,6 +689,9 @@ paths:
                   $ref: '#/components/schemas/Status'
                   description: Require the card to still be in this status before moving it.
                 beforeCardId: { $ref: '#/components/schemas/CardId' }
+                feedback:
+                  $ref: '#/components/schemas/Message'
+                  description: Optional owner comment when moving a card from Feedback to Ready.
       responses:
         '200': { $ref: '#/components/responses/Card' }
         '403': { $ref: '#/components/responses/Problem' }
@@ -716,7 +724,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: mergeCards
-      description: Combines the supplied source into the active destination card. The source is archived with its existing history, relationships, and checklist. Resolve any open source attention before merging. An unfinished source with active dependents cannot be merged.
+      description: Combines the supplied source into the active destination card. The source is archived with its existing history, relationships, and checklist. Only the owner can merge a source in Feedback. Resolve any open source attention before merging. An unfinished source with active dependents cannot be merged.
       requestBody:
         required: true
         content:
@@ -741,6 +749,7 @@ paths:
                 properties:
                   card: { $ref: '#/components/schemas/Card' }
                   source: { $ref: '#/components/schemas/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/split:
@@ -1308,7 +1317,8 @@ components:
       minimum: 1
     Status:
       type: string
-      enum: [new, accepted, ready, in_progress, on_hold, releasing, done]
+      description: The `releasing` status is displayed as Release on the board.
+      enum: [new, accepted, ready, in_progress, on_hold, feedback, releasing, done]
     Attention:
       type: object
       required: [question, blocking, requestedBy]

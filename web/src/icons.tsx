@@ -17,3 +17,10 @@ export const ChecklistIcon = () => <Icon><path d="m3 7 2 2 4-5m-6 13 2 2 4-5M13 
 export const CommentIcon = () => <Icon><path d="M20 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3ZM8 8h8m-8 4h5" /></Icon>;
 export const NotesIcon = () => <Icon><path d="M4 5h16M4 10h16M4 15h11M4 20h7" /></Icon>;
 export const MoveIcon = () => <Icon><path d="M4 7h16l-4-4M20 17H4l4 4" /></Icon>;
+export const SettingsIcon = () => <Icon><path d="M4 7h3m4 0h9M4 17h9m4 0h3" /><circle cx="9" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></Icon>;
+export const ArchiveIcon = () => <Icon><rect x="3" y="4" width="18" height="5" rx="1" /><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9m-9 4h4" /></Icon>;
+export const ImportIcon = () => <Icon><path d="M12 3v12m-4-4 4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" /></Icon>;
+export const ExportIcon = () => <Icon><path d="M12 15V3m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" /></Icon>;
+export const EditIcon = () => <Icon><path d="m4 16-.8 4.8 4.8-.8L20 8l-4-4L4 16Zm10-10 4 4" /></Icon>;
+export const SaveIcon = () => <Icon><path d="m5 12 4 4 10-10" /></Icon>;
+export const CopyLinkIcon = () => <Icon><path d="m10 14 4-4m-5.8.8L5.5 13.5a3.5 3.5 0 0 0 5 5l2.7-2.7m-2.4-7.6 2.7-2.7a3.5 3.5 0 0 1 5 5l-2.7 2.7" /></Icon>;

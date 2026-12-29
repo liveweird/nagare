@@ -14,13 +14,17 @@ const ownerHeaders = { Authorization: "Bearer " + owner };
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-async function openOwnerBoard(page) {
+async function signInOwner(page) {
     const connected = page.waitForResponse((response) => response.url() === origin + "/api/v1/events" && response.ok());
-    const shell = await page.goto(origin);
-    expect(shell.headers()["x-frame-options"]).toBe("DENY");
     await page.getByLabel("Owner token").fill(owner);
     await page.getByRole("button", { name: "Open Nagare" }).click();
     await connected;
+}
+
+async function openOwnerBoard(page, url = origin) {
+    const shell = await page.goto(url);
+    expect(shell.headers()["x-frame-options"]).toBe("DENY");
+    await signInOwner(page);
 }
 
 async function openInbox(page) {
@@ -42,7 +46,7 @@ async function checkLocalSignIn(page, ticket) {
     expect((await redeemed).status()).toBe(204);
     const navigation = page.getByRole("navigation", { name: "Nagare navigation" });
     await expect(navigation).toBeVisible();
-    await expect(page).toHaveURL(origin + "/");
+    await expect(page).toHaveURL(/\/boards\/[^/#]+$/);
 
     const events = page.waitForResponse((response) => response.url() === origin + "/api/v1/events" && response.ok());
     await page.reload();
@@ -67,6 +71,155 @@ test("local sign-in and refresh work in WebKit on HTTP loopback", async () => {
     } finally {
         await browser.close();
     }
+});
+
+test("board and task links survive history navigation, reload, and a fresh sign-in", async ({ page, context, request }) => {
+    const board = { slug: "zz-bookmark-board", name: "Bookmark check" };
+    const cardTitle = "Reopen a saved task";
+    const projectResponse = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board });
+    expect(projectResponse.status()).toBe(201);
+    const created = await request.post(`${origin}/api/v1/projects/${board.slug}/cards`, { headers: ownerHeaders, data: { title: cardTitle } });
+    expect(created.status()).toBe(201);
+    const card = await created.json();
+    const boardPath = `/boards/${board.slug}`;
+    const cardPath = `${boardPath}/cards/${card.id}`;
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await openOwnerBoard(page);
+    const boardLink = page.getByRole("link", { name: board.name, exact: true });
+    await expect(boardLink).toHaveAttribute("href", boardPath);
+    await boardLink.click();
+    await expect(page).toHaveURL(origin + boardPath);
+    const cardLink = page.getByRole("link", { name: `Open ${cardTitle}`, exact: true });
+    const tile = page.locator(".board-card").filter({ has: cardLink });
+    const cardColors = () => tile.evaluate((element) => {
+        const canvas = document.createElement("canvas").getContext("2d");
+        const luminance = (color) => {
+            canvas.fillStyle = color;
+            canvas.fillRect(0, 0, 1, 1);
+            return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => value / 255)
+                .map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+                .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+        };
+        const background = getComputedStyle(element).backgroundColor;
+        const backdrop = luminance(background);
+        const contrast = (selector) => {
+            const text = luminance(getComputedStyle(element.querySelector(selector)).color);
+            return (Math.max(text, backdrop) + .05) / (Math.min(text, backdrop) + .05);
+        };
+        return { background, titleContrast: contrast("a"), metadataContrast: contrast("footer") };
+    });
+    const lightDefault = (await cardColors()).background;
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(page.locator("html")).toHaveAttribute("data-appearance", "dark");
+    const darkDefault = (await cardColors()).background;
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.getByRole("button", { name: "Project tools" }).click();
+    const projectTools = page.getByRole("dialog", { name: `${board.name} tools` });
+    await projectTools.getByRole("button", { name: "Column colors" }).click();
+    await projectTools.getByRole("combobox", { name: "New", exact: true }).selectOption("green");
+    await projectTools.getByRole("button", { name: "Close project tools" }).click();
+    const newColumn = page.locator(".swimlane-status.status-new");
+    await expect(newColumn).toHaveAttribute("data-column-color", "green");
+    for (const [mode, defaultBackground] of [["light", lightDefault], ["dark", darkDefault]]) {
+        await page.emulateMedia({ colorScheme: mode });
+        await expect(page.locator("html")).toHaveAttribute("data-appearance", mode);
+        const colors = await cardColors();
+        expect(colors.background).not.toBe(defaultBackground);
+        expect(colors.titleContrast).toBeGreaterThanOrEqual(4.5);
+        expect(colors.metadataContrast).toBeGreaterThanOrEqual(4.5);
+    }
+    await expect(cardLink).toHaveAttribute("href", cardPath);
+    await cardLink.click();
+    const details = page.getByRole("complementary", { name: `Card details: ${cardTitle}` });
+    await expect(details).toBeVisible();
+    await expect(page).toHaveURL(origin + cardPath);
+    await page.goBack();
+    await expect(page).toHaveURL(origin + boardPath);
+    await expect(details).toHaveCount(0);
+    await page.goForward();
+    await expect(details).toBeVisible();
+
+    await page.reload();
+    await signInOwner(page);
+    await expect(page).toHaveURL(origin + cardPath);
+    await expect(details).toBeVisible();
+    await expect(newColumn).toHaveAttribute("data-column-color", "green");
+    await expect(tile).not.toHaveCSS("background-color", darkDefault);
+
+    const direct = await context.newPage();
+    try {
+        await openOwnerBoard(direct, origin + cardPath);
+        const directDetails = direct.getByRole("complementary", { name: `Card details: ${cardTitle}` });
+        await expect(directDetails).toBeVisible();
+        await directDetails.getByRole("button", { name: "Close card details" }).click();
+        await expect(direct).toHaveURL(origin + boardPath);
+        await expect(direct.getByRole("link", { name: `Open ${cardTitle}`, exact: true })).toBeVisible();
+    } finally {
+        await direct.close();
+    }
+
+    await details.getByRole("combobox", { name: "Status", exact: true }).selectOption("accepted");
+    await details.getByRole("button", { name: "Move card", exact: true }).click();
+    await expect(tile).toHaveCSS("background-color", darkDefault);
+});
+
+test("the owner can send Feedback back with a note, approve Release, or archive it", async ({ page, request }) => {
+    const project = { slug: "zz-feedback-review", name: "Feedback review board" };
+    const base = `${origin}/api/v1/projects/${project.slug}`;
+    const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: project });
+    expect(created.status()).toBe(201);
+    const changes = "Review checkout changes";
+    const approval = "Review the release draft";
+    const abandoned = "Review work we no longer need";
+    const imported = await request.post(`${base}/imports/structured`, {
+        headers: ownerHeaders,
+        data: { requestId: "feedback-browser-review", cards: [changes, approval, abandoned].map((title, index) => ({
+            ref: String(index), title, lane: "Checkout", status: "feedback",
+        })) },
+    });
+    expect(imported.status()).toBe(201);
+    const { cardIds } = await imported.json();
+    await openOwnerBoard(page, `${origin}/boards/${project.slug}`);
+    const status = (name) => page.getByRole("heading", { name, exact: true });
+    const column = (name) => status(name).locator("..");
+    const link = (title) => page.getByRole("link", { name: `Open ${title}`, exact: true });
+    const card = (index) => page.locator(`[data-board-card="${cardIds[index]}"]`);
+
+    await expect(status("Feedback")).toBeVisible();
+    await expect(status("Release")).toBeVisible();
+    const feedbackHeader = await status("Feedback").boundingBox();
+    const releaseHeader = await status("Release").boundingBox();
+    expect(feedbackHeader.x + feedbackHeader.width).toBeLessThan(releaseHeader.x);
+    await card(0).dragTo(column("Ready"));
+    const details = page.getByRole("complementary", { name: `Card details: ${changes}` });
+    const note = details.getByLabel("Feedback (optional)");
+    const positionStatus = details.getByRole("combobox", { name: "Status", exact: true });
+    await expect(note).toBeFocused();
+    await expect(positionStatus).toHaveValue("ready");
+    await expect(details.locator(".detail-status")).toHaveText("Feedback");
+    await note.fill("Please add keyboard coverage for checkout.");
+    await positionStatus.selectOption("feedback");
+    await expect(details.getByRole("button", { name: "Archive card", exact: true })).toHaveAttribute("aria-disabled", "true");
+    await positionStatus.selectOption("ready");
+    await expect(note).toHaveValue("Please add keyboard coverage for checkout.");
+    await details.getByRole("button", { name: "Move card", exact: true }).press("Enter");
+    await expect(details.locator(".detail-status")).toHaveText("Ready");
+    await expect(details.getByText("Please add keyboard coverage for checkout.", { exact: true })).toBeVisible();
+    await details.getByRole("button", { name: "Close card details" }).click();
+    await expect(details).toHaveCount(0);
+
+    await card(1).dragTo(column("Release"));
+    const releasedInColumn = page.getByRole("group", { name: /^Checkout.* Release$/ });
+    await expect(releasedInColumn.getByRole("link", { name: `Open ${approval}` })).toBeVisible();
+
+    await link(abandoned).press("Enter");
+    const abandonDetails = page.getByRole("complementary", { name: `Card details: ${abandoned}` });
+    await abandonDetails.getByRole("button", { name: "Archive card", exact: true }).press("Enter");
+    await expect(link(abandoned)).toHaveCount(0);
+    await page.getByRole("link", { name: "Archive", exact: true }).click();
+    await page.getByRole("link", { name: `Open archived ${abandoned}` }).click();
+    await expect(page.getByRole("complementary", { name: `Card details: ${abandoned}` }).locator(".detail-status")).toHaveText("Feedback");
 });
 
 test("an MCP question and its browser answer reach both open tabs live", async ({ page, context }) => {
@@ -106,7 +259,7 @@ test("an MCP question and its browser answer reach both open tabs live", async (
     const board = page.getByRole("region", { name: /Kanban board/ });
     const frame = await board.boundingBox();
     expect(frame).not.toBeNull();
-    for (const status of ["Ready", "In progress", "Releasing"]) {
+    for (const status of ["Ready", "In progress", "Feedback", "Release"]) {
         const header = await board.getByRole("heading", { name: new RegExp("^" + status + "$", "i") }).boundingBox();
         expect(header).not.toBeNull();
         expect(header.x).toBeGreaterThanOrEqual(frame.x);
@@ -115,7 +268,7 @@ test("an MCP question and its browser answer reach both open tabs live", async (
 
     await page.setViewportSize({ width: 390, height: 800 });
     await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("new");
-    await board.getByRole("button", { name: "Open " + title }).click();
+    await board.getByRole("link", { name: "Open " + title }).click();
     await expect(details.getByText(answer)).toBeVisible();
 
     for (const width of [1280, 390]) {
@@ -157,12 +310,12 @@ test("reconnection recovers a missed move without resetting the open board", asy
     try {
         await openOwnerBoard(page);
         await expect.poll(() => attempts).toBeGreaterThan(1);
-        await page.getByRole("button", { name: project, exact: true }).click();
+        await page.getByRole("link", { name: project, exact: true }).click();
         const board = page.getByRole("region", { name: `${project} Kanban board` });
         const collapsedLane = board.getByRole("button", { name: /^Release follow-up lane/ });
         await collapsedLane.click();
         await expect(collapsedLane).toHaveAttribute("aria-expanded", "false");
-        await board.getByRole("button", { name: "Open " + selected.title, exact: true }).click();
+        await board.getByRole("link", { name: "Open " + selected.title, exact: true }).click();
         const details = page.getByRole("complementary", { name: "Card details: " + selected.title });
         await expect(details.getByRole("heading", { name: "Rollout notes" })).toBeVisible();
         const block = details.locator("pre").filter({ hasText: code });
@@ -177,7 +330,7 @@ test("reconnection recovers a missed move without resetting the open board", asy
         });
         expect(response.ok()).toBe(true);
         const ready = board.getByRole("group", { name: /^Crowded review lane.* Ready$/ });
-        const destinationCard = ready.getByRole("button", { name: "Open " + moved.title, exact: true });
+        const destinationCard = ready.getByRole("link", { name: "Open " + moved.title, exact: true });
         await expect(destinationCard).toHaveCount(0);
 
         resume.resolve();
@@ -202,8 +355,8 @@ test("card details update live and a stale editor keeps its draft", async ({ pag
 
     async function openDetails(tab) {
         await openOwnerBoard(tab);
-        await tab.getByRole("button", { name: project, exact: true }).click();
-        await tab.getByRole("button", { name: "Open " + title, exact: true }).click();
+        await tab.getByRole("link", { name: project, exact: true }).click();
+        await tab.getByRole("link", { name: "Open " + title, exact: true }).click();
         const panel = tab.getByRole("complementary", { name: "Card details: " + title });
         await expect(panel.getByText("Original context", { exact: true })).toBeVisible();
         await panel.getByRole("button", { name: "Edit details" }).click();
@@ -251,8 +404,8 @@ test("an ordinary comment appears in an open draft without creating attention", 
 
     async function openDetails(tab) {
         await openOwnerBoard(tab);
-        await tab.getByRole("button", { name: project, exact: true }).click();
-        await tab.getByRole("button", { name: "Open " + title, exact: true }).click();
+        await tab.getByRole("link", { name: project, exact: true }).click();
+        await tab.getByRole("link", { name: "Open " + title, exact: true }).click();
         return tab.getByRole("complementary", { name: "Card details: " + title });
     }
 
@@ -299,21 +452,21 @@ test("archiving removes a card live and restoring returns its read-only history 
 
     async function openDoneCard(tab) {
         await openOwnerBoard(tab);
-        await tab.getByRole("button", { name: project, exact: true }).click();
+        await tab.getByRole("link", { name: project, exact: true }).click();
         const board = tab.getByRole("region", { name: `${project} Kanban board` });
         await board.getByRole("button", { name: "Expand Done" }).click();
-        await board.getByRole("button", { name: "Open " + title, exact: true }).click();
+        await board.getByRole("link", { name: "Open " + title, exact: true }).click();
         return tab.getByRole("complementary", { name: "Card details: " + title });
     }
 
     const [activeDetails, observedDetails] = await Promise.all([openDoneCard(page), openDoneCard(observer)]);
     await activeDetails.getByRole("button", { name: "Archive card", exact: true }).click();
     await expect(observedDetails).toHaveCount(0, { timeout: 4_000 });
-    await expect(observer.getByRole("button", { name: "Open " + title, exact: true })).toHaveCount(0);
+    await expect(observer.getByRole("link", { name: "Open " + title, exact: true })).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Archive", exact: true }).click();
+    await page.getByRole("link", { name: "Archive", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Archived cards", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /Archive the reviewed handoff/ }).click();
+    await page.getByRole("link", { name: /Archive the reviewed handoff/ }).click();
     const archivedDetails = page.getByRole("complementary", { name: "Card details: " + title });
     await expect(archivedDetails.getByText("Keep the decision history visible", { exact: true })).toBeVisible();
     await expect(archivedDetails.getByText(history, { exact: true })).toBeVisible();
@@ -321,7 +474,7 @@ test("archiving removes a card live and restoring returns its read-only history 
         await expect(archivedDetails.getByRole("button", { name: action, exact: true })).toHaveCount(0);
     }
     await archivedDetails.getByRole("button", { name: "Restore card", exact: true }).click();
-    await expect(observer.getByRole("button", { name: "Open " + title, exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(observer.getByRole("link", { name: "Open " + title, exact: true })).toBeVisible({ timeout: 4_000 });
     await expect(archivedDetails).toHaveCount(0);
     await observer.close();
 });
@@ -329,11 +482,12 @@ test("archiving removes a card live and restoring returns its read-only history 
 test("a Markdown file can be previewed, edited, and imported onto a live board", async ({ page, context }) => {
     const observer = await context.newPage();
     await Promise.all([openOwnerBoard(page), openOwnerBoard(observer)]);
-    for (const tab of [page, observer]) await tab.getByRole("button", { name: project, exact: true }).click();
+    for (const tab of [page, observer]) await tab.getByRole("link", { name: project, exact: true }).click();
 
     const first = "Explain the Markdown preview";
     const second = "Link the pilot checklist";
     const source = `# Documentation\n- [ ] ${first}\n- [x] Publish old help`;
+    await page.getByText("Import / export", { exact: true }).click();
     await page.getByRole("button", { name: "Import Markdown", exact: true }).click();
     const markdown = page.getByLabel("Markdown backlog", { exact: true });
     await page.getByLabel(/choose a Markdown file/i).setInputFiles({
@@ -342,7 +496,7 @@ test("a Markdown file can be previewed, edited, and imported onto a live board",
     await expect(markdown).toHaveValue(source);
     await page.getByRole("button", { name: "Preview", exact: true }).click();
     await expect(page.getByText(first, { exact: true })).toBeVisible();
-    await expect(observer.getByRole("button", { name: "Open " + first, exact: true })).toHaveCount(0);
+    await expect(observer.getByRole("link", { name: "Open " + first, exact: true })).toHaveCount(0);
 
     await markdown.fill(`${source}\n- ${second}`);
     const staleConfirm = page.getByRole("button", { name: "Import 1 card", exact: true });
@@ -354,9 +508,9 @@ test("a Markdown file can be previewed, edited, and imported onto a live board",
     expect((await confirmed).status()).toBe(201);
 
     const imported = observer.getByRole("group", { name: /^Documentation.* New$/ });
-    await expect(imported.getByRole("button", { name: "Open " + first, exact: true })).toBeVisible({ timeout: 4_000 });
-    await expect(imported.getByRole("button", { name: "Open " + second, exact: true })).toBeVisible({ timeout: 4_000 });
-    await expect(observer.getByRole("button", { name: "Open Publish old help", exact: true })).toHaveCount(0);
+    await expect(imported.getByRole("link", { name: "Open " + first, exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(imported.getByRole("link", { name: "Open " + second, exact: true })).toBeVisible({ timeout: 4_000 });
+    await expect(observer.getByRole("link", { name: "Open Publish old help", exact: true })).toHaveCount(0);
     await observer.close();
 });
 
@@ -370,9 +524,9 @@ test("relationship and checklist controls update card details and the compact bo
     const prerequisite = await make("Provision a release environment", "Infrastructure");
     const child = await make("Validate the release environment", "Quality");
     await openOwnerBoard(page);
-    await page.getByRole("button", { name: project, exact: true }).click();
-    const tile = page.locator("article.board-card").filter({ has: page.getByRole("button", { name: `Open ${child.title}`, exact: true }) });
-    await tile.getByRole("button").click();
+    await page.getByRole("link", { name: project, exact: true }).click();
+    const tile = page.locator("article.board-card").filter({ has: page.getByRole("link", { name: `Open ${child.title}`, exact: true }) });
+    await tile.getByRole("link").click();
     const details = page.getByRole("complementary", { name: `Card details: ${child.title}` });
     const link = details.getByRole("button", { name: "Link card" });
     await link.press("Enter");
@@ -425,8 +579,8 @@ test("appearance follows the system, supports overrides, and survives a reload",
     await expect(logo).toHaveAttribute("href", "/nagare-logo.svg#nagare-logo");
     await expect.poll(() => logo.evaluate((mark) => mark.getBBox().width)).toBe(64);
     await expect(canvas).toHaveCSS("background-color", darkCanvas);
-    await page.getByRole("button", { name: project, exact: true }).click();
-    await page.getByRole("button", { name: "Open " + cardTitle, exact: true }).click();
+    await page.getByRole("link", { name: project, exact: true }).click();
+    await page.getByRole("link", { name: "Open " + cardTitle, exact: true }).click();
     const details = page.getByRole("complementary", { name: "Card details: " + cardTitle });
     const ownerMenu = page.getByLabel("Owner details", { exact: true });
     const appearance = page.getByRole("combobox", { name: "Appearance", exact: true });
@@ -446,6 +600,18 @@ test("appearance follows the system, supports overrides, and survives a reload",
     await expect(canvas).toHaveCSS("background-color", darkCanvas);
     await expect(details).toBeVisible();
     await expect(details).toHaveCSS("background-color", "rgb(23, 35, 41)");
+    const addCard = page.getByRole("button", { name: "Add card", exact: true });
+    const contrast = () => addCard.evaluate((button) => {
+        const style = getComputedStyle(button);
+        const luminance = (color) => color.match(/\d+/g).slice(0, 3).map((value) => Number(value) / 255)
+            .map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+            .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+        const luminances = [luminance(style.color), luminance(style.backgroundColor)];
+        return (Math.max(...luminances) + .05) / (Math.min(...luminances) + .05);
+    });
+    expect(await contrast()).toBeGreaterThanOrEqual(4.5);
+    await addCard.hover();
+    expect(await contrast()).toBeGreaterThanOrEqual(4.5);
 
     await page.emulateMedia({ colorScheme: "dark" });
     await page.emulateMedia({ colorScheme: "light" });
@@ -455,7 +621,9 @@ test("appearance follows the system, supports overrides, and survives a reload",
     await page.reload();
     await expect(page.getByLabel("Owner token")).toBeVisible();
     await expect(canvas).toHaveCSS("background-color", darkCanvas);
-    await openOwnerBoard(page);
+    await signInOwner(page);
+    await expect(details).toBeVisible();
+    await details.getByRole("button", { name: "Close card details" }).click();
     await ownerMenu.click();
     await expect(appearance).toHaveValue("dark");
 
@@ -504,8 +672,8 @@ test("the owner can issue, copy once, and revoke a token on its project board", 
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
 
     await openOwnerBoard(page);
-    await page.getByRole("button", { name: first.name, exact: true }).click();
-    await page.getByRole("button", { name: "Open " + cardTitle, exact: true }).click();
+    await page.getByRole("link", { name: first.name, exact: true }).click();
+    await page.getByRole("link", { name: "Open " + cardTitle, exact: true }).click();
     const ownerMenu = page.getByLabel("Owner details", { exact: true });
     async function openTokens(name) {
         if (!(await ownerMenu.evaluate((summary) => summary.parentElement.open))) await ownerMenu.press("Enter");
@@ -534,12 +702,12 @@ test("the owner can issue, copy once, and revoke a token on its project board", 
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.getByRole("complementary", { name: "Card details: " + cardTitle })).toBeVisible();
 
-    await page.getByRole("button", { name: second.name, exact: true }).click();
+    await page.getByRole("link", { name: second.name, exact: true }).click();
     const other = await openTokens(second.name);
     await expect(other.getByText(label, { exact: true })).toHaveCount(0);
     await other.getByRole("button", { name: "Close agent tokens", exact: true }).click();
 
-    await page.getByRole("button", { name: first.name, exact: true }).click();
+    await page.getByRole("link", { name: first.name, exact: true }).click();
     const reopened = await openTokens(first.name);
     await expect(reopened.getByText(label, { exact: true })).toBeVisible();
     await expect(reopened.getByLabel("Agent token", { exact: true })).toHaveCount(0);
@@ -557,8 +725,8 @@ test("the owner can restructure cards and lanes and browse project changes", asy
         expect(card.status()).toBe(201);
     }
     await openOwnerBoard(page);
-    await page.getByRole("button", { name: boardProject.name, exact: true }).click();
-    await page.getByRole("button", { name: "Open Draft the launch", exact: true }).click();
+    await page.getByRole("link", { name: boardProject.name, exact: true }).click();
+    await page.getByRole("link", { name: "Open Draft the launch", exact: true }).click();
     const previous = page.getByRole("complementary", { name: "Card details: Draft the launch" });
     await previous.getByRole("button", { name: "Edit details", exact: true }).click();
     await previous.getByLabel("Title", { exact: true }).fill("Plan the release");
@@ -573,7 +741,7 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await childTitle.press("Escape");
     await expect(childTitle).toHaveValue("Confirm release time");
     await details.getByRole("button", { name: "Split into 1 card", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Open Confirm release time", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Confirm release time", exact: true })).toBeVisible();
     await details.getByRole("button", { name: "Merge another card", exact: true }).click();
     await details.getByRole("combobox", { name: "Card to merge", exact: true }).selectOption({ label: "Listen to feedback" });
     const combined = details.getByRole("textbox", { name: "Replacement description (optional)", exact: true });
@@ -581,7 +749,7 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await combined.press("Escape");
     await expect(combined).toHaveValue("Include the feedback in the release plan.");
     await details.getByRole("button", { name: "Merge cards", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Open Listen to feedback", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Open Listen to feedback", exact: true })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Browser workflow check tools" });
@@ -622,7 +790,8 @@ test("the owner can restructure cards and lanes and browse project changes", asy
 test("the owner imports structured cards and downloads their project at laptop width", async ({ page }) => {
     const title = "Portable board import";
     await openOwnerBoard(page);
-    await page.getByRole("navigation", { name: "Nagare navigation" }).getByRole("button", { name: project, exact: true }).click();
+    await page.getByRole("navigation", { name: "Nagare navigation" }).getByRole("link", { name: project, exact: true }).click();
+    await page.getByText("Import / export", { exact: true }).click();
     await page.getByRole("button", { name: "Import JSON", exact: true }).click();
     const document = { cards: [{
         ref: "portable-board-import", title, lane: "Transfer", status: "ready",
@@ -633,13 +802,14 @@ test("the owner imports structured cards and downloads their project at laptop w
     await page.getByRole("button", { name: "Preview JSON" }).click();
     await expect(page.getByRole("list", { name: "JSON import candidates" })).toContainText("Ready");
     await page.getByRole("button", { name: "Import 1 card" }).click();
-    await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+    await page.getByRole("link", { name: `Open ${title}`, exact: true }).click();
     const details = page.getByRole("complementary", { name: `Card details: ${title}` });
     await expect(details.getByText("Preserved from JSON.")).toBeVisible();
     await expect(details.getByRole("checkbox", { name: "Nested checklist" })).toBeChecked();
     await expect(details.getByText(/External ID: test:portable-board/)).toBeVisible();
 
     await details.getByRole("button", { name: "Close card details" }).click();
+    await page.getByText("Import / export", { exact: true }).click();
     const [download, exportResponse] = await Promise.all([
         page.waitForEvent("download", { timeout: 5000 }),
         page.waitForResponse((response) => response.url().endsWith("/export"), { timeout: 5000 }),
@@ -650,12 +820,12 @@ test("the owner imports structured cards and downloads their project at laptop w
     const exported = JSON.parse(await readFile(await download.path(), "utf8"));
     expect(exported.cards.find((card) => card.externalId === "test:portable-board").checklist[1].depth).toBe(1);
 
-    await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+    await page.getByRole("link", { name: `Open ${title}`, exact: true }).click();
     await details.getByRole("button", { name: "Archive card" }).click();
-    await page.getByRole("button", { name: "Archive", exact: true }).click();
-    await page.getByRole("button", { name: `Open archived ${title}` }).click();
+    await page.getByRole("link", { name: "Archive", exact: true }).click();
+    await page.getByRole("link", { name: `Open archived ${title}` }).click();
     await page.getByRole("button", { name: "Restore card" }).click();
-    await expect(page.getByRole("button", { name: `Open archived ${title}` })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: `Open archived ${title}` })).toHaveCount(0);
 });
 
 test("optional relationship lines track live moves, collapsed piles and board layout", async ({ page, request }) => {
@@ -680,9 +850,15 @@ test("optional relationship lines track live moves, collapsed piles and board la
     const { cardIds: [plan, review, setup, verify] } = await imported.json();
     const open = async () => {
         await openOwnerBoard(page);
-        await page.getByRole("button", { name: board.name, exact: true }).click();
+        await page.getByRole("link", { name: board.name, exact: true }).click();
     };
     await open();
+    for (const status of ["On hold", "Done"]) {
+        const collapsed = page.getByRole("button", { name: `Expand ${status}`, exact: true });
+        await expect(collapsed.getByText(status, { exact: true })).toHaveCSS("writing-mode", "vertical-rl");
+        await expect(collapsed.locator("strong")).toHaveCSS("writing-mode", "horizontal-tb");
+        await expect(collapsed.locator("..")).toHaveCSS("width", "48px");
+    }
     const toggle = page.getByRole("button", { name: "Relationship lines" });
     const lines = page.locator("svg.relationship-lines");
     const path = (kind, from) => lines.locator(`path[data-kind="${kind}"][data-from="${from}"][data-to="${verify}"][d]`);
@@ -706,7 +882,7 @@ test("optional relationship lines track live moves, collapsed piles and board la
         });
     });
     await expect.poll(aligned).toBe(true);
-    await page.getByRole("button", { name: "Open Verify the release candidate" }).click();
+    await page.getByRole("link", { name: "Open Verify the release candidate" }).click();
     await expect(page.getByRole("complementary", { name: "Card details: Verify the release candidate" })).toBeVisible();
     await page.getByRole("button", { name: /^Infrastructure/ }).click();
     await expect(blocking).toHaveCount(0);
@@ -731,7 +907,7 @@ test("optional relationship lines track live moves, collapsed piles and board la
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(path("parent", plan)).toHaveCount(1);
     await page.setViewportSize({ width: 390, height: 750 });
-    await expect(page.getByRole("button", { name: "Open Verify the release candidate" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Verify the release candidate" })).toBeVisible();
     await expect(lines.locator("path[data-from][d]")).toHaveCount(0);
     await toggle.click();
     await expect(lines).toHaveCount(0);
@@ -742,10 +918,19 @@ test("narrow card forms keep keyboard focus through failed creates and slow link
     expect(target.status()).toBe(201);
     const { id } = await target.json();
     await openOwnerBoard(page);
-    await page.getByRole("button", { name: project, exact: true }).click();
+    await page.getByRole("link", { name: project, exact: true }).click();
+    const toolbar = page.locator(".board-toolbar");
+    const summaryGap = () => toolbar.evaluate((header) => {
+        const title = header.querySelector(".board-title-row").getBoundingClientRect();
+        const summary = header.querySelector(".board-summary").getBoundingClientRect();
+        return summary.top - title.bottom;
+    });
+    expect(await summaryGap()).toBeGreaterThanOrEqual(6);
     await page.setViewportSize({ width: 320, height: 740 });
+    expect(await summaryGap()).toBeGreaterThanOrEqual(6);
     const add = page.getByRole("button", { name: "Add card", exact: true });
     await expect(add).toBeInViewport({ ratio: 1 });
+    expect(await page.locator(".toolbar-actions").evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true);
     await add.press("Enter");
     const create = page.getByRole("form", { name: "New card" });
     const title = create.getByLabel("Card title");
@@ -761,6 +946,19 @@ test("narrow card forms keep keyboard focus through failed creates and slow link
     await expect(submit).toBeFocused();
     await submit.press("Enter");
     const details = page.getByRole("complementary", { name: "Card details: Verify mobile layout" });
+    const dialog = page.getByRole("dialog", { name: "Verify mobile layout" });
+    const detailsHeading = details.getByRole("heading", { name: "Verify mobile layout" });
+    await expect(dialog).toBeVisible();
+    await expect(detailsHeading).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    expect(await page.evaluate(() => !!document.activeElement?.closest(".board-main"))).toBe(false);
+    await page.route("**/cards/*/move", route => route.fulfill({ status: 409, json: { detail: "This card changed." } }), { times: 1 });
+    const move = details.getByRole("button", { name: "Move card" });
+    await move.press("Enter");
+    await expect(dialog.getByRole("alert")).toHaveText("This card changed.");
+    await expect(move).toBeFocused();
+    await dialog.getByRole("button", { name: "Dismiss" }).click();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
     const link = details.getByRole("button", { name: "Link card" });
     await link.press("Enter");
     const advisory = details.getByRole("radio", { name: "Advisory" });
@@ -788,4 +986,7 @@ test("narrow card forms keep keyboard focus through failed creates and slow link
     await expect(link).toBeVisible();
     await expect(details.getByLabel("Comment", { exact: true })).toBeFocused();
     await expect(details.getByRole("button", { name: "Check staging", exact: true })).toBeVisible();
+    await detailsHeading.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Open Verify mobile layout", exact: true })).toBeFocused();
 });

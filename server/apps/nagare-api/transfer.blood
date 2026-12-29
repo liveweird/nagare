@@ -52,7 +52,7 @@ priv struct StructuredEdge { from: u64, to: u64 }
 
 priv enum StructuredImportResult {
     Created(Vec<str>), Repeated(Vec<str>), ProjectMissing, RequestConflict,
-    ExternalIdTaken, ReceiptCorrupt,
+    ExternalIdTaken, ReleaseApprovalRequired, ReceiptCorrupt,
 }
 
 pub fn structured_import_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -70,6 +70,7 @@ pub fn structured_import_handler(principal: Principal, req: http.Request) -> htt
         .ProjectMissing => not_found("No such project"),
         .RequestConflict => conflict("import-request-conflict", "requestId was already used for a different import"),
         .ExternalIdTaken => conflict("external-id-taken", "A card in this project already uses an external ID"),
+        .ReleaseApprovalRequired => forbidden("Only the owner can import a card into Release"),
         .ReceiptCorrupt => http.Response.status_problem(500),
     }
 }
@@ -177,6 +178,11 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
             if !row.payload_matches { return .RequestConflict }
             let ids: Vec<str> = try { std.json.decode<Vec<str>>(row.card_ids_json)? } catch { std.json.Bad { .. } => return .ReceiptCorrupt }
             return .Repeated(ids)
+        }
+        if actor != .Owner {
+            for card in cards {
+                if card.status == .Some("releasing") { return .ReleaseApprovalRequired }
+            }
         }
         for card in cards {
             if card.external_id is .Some(external_id) {
@@ -327,7 +333,7 @@ pub fn export_project_handler(principal: Principal, req: http.Request) -> http.R
             'archivedAt', to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
             'comments', COALESCE((SELECT json_agg(json_build_object('id', cc.id::text, 'body', cc.body, 'author', cc.author, 'createdAt', to_char(cc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ORDER BY cc.id) FROM card_comments cc WHERE cc.card_id = c.id), '[]'::json),
             'attention', COALESCE((SELECT json_agg(json_build_object('id', a.id::text, 'question', a.question, 'blocking', a.blocking, 'requestedBy', a.requested_by, 'requestedAt', to_char(a.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'resolvedBy', a.resolved_by, 'answer', a.answer, 'resolvedAt', to_char(a.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ORDER BY a.id) FROM attention_requests a WHERE a.card_id = c.id), '[]'::json)
-        ) ORDER BY CASE c.status WHEN 'new' THEN 1 WHEN 'accepted' THEN 2 WHEN 'ready' THEN 3 WHEN 'in_progress' THEN 4 WHEN 'on_hold' THEN 5 WHEN 'releasing' THEN 6 ELSE 7 END, c.rank, c.id) FROM cards c WHERE c.project_id = p.id), '[]'::json),
+        ) ORDER BY CASE c.status WHEN 'new' THEN 1 WHEN 'accepted' THEN 2 WHEN 'ready' THEN 3 WHEN 'in_progress' THEN 4 WHEN 'on_hold' THEN 5 WHEN 'feedback' THEN 6 WHEN 'releasing' THEN 7 ELSE 8 END, c.rank, c.id) FROM cards c WHERE c.project_id = p.id), '[]'::json),
         'activity', COALESCE((SELECT json_agg(json_build_object(
             'id', e.id::text, 'cardRef', e.card_id::text, 'kind', e.kind,
             'actor', e.actor, 'detail', e.detail,

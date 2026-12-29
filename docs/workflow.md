@@ -2,7 +2,7 @@
 
 Nagare tracks work across projects without depending on an active agent session. Each project has one board. A column is a workflow status, a lane is a project-specific topic, and the order within a status is its priority across lanes.
 
-The statuses are New, Accepted, Ready, In Progress, On Hold, Releasing, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts.
+The statuses are New, Accepted, Ready, In Progress, On Hold, Feedback, Release, and Done. On Hold is an intentional pause. The owner manages WIP using visible counts.
 
 ## Browser sign-in
 
@@ -24,19 +24,25 @@ Owners and agents can edit a card’s title, lane, description, and tags in an a
 
 Open a card’s Relationships section to set its parent, link an existing card as a subtask, or add a prerequisite. A card has at most one parent and can have several prerequisites. The links show card titles and statuses in both directions. Board cards show relationship counts and call out unfinished prerequisites. New relationships connect active cards in the same project, and each relationship type rejects cycles.
 
-Blocking prerequisites must be Done before a card can move into In Progress, Releasing, or Done. Mark a prerequisite Advisory to keep the link visible without restricting transitions. An archived Done card still satisfies its prerequisite. Archiving an unfinished prerequisite leaves it unfinished.
+Blocking prerequisites must be Done before a card can move into In Progress, Release, or Done. Mark a prerequisite Advisory to keep the link visible without restricting transitions. An archived Done card still satisfies its prerequisite. Archiving an unfinished prerequisite leaves it unfinished.
 
 An active card can have a checklist of up to 100 items. Structured import can initialize a nested checklist. Removing a parent checklist item promotes its descendants one level. Owners and agents can add, rename, check, uncheck, and remove items. Checklist progress appears on the board. A checklist and its parent or child links are independent of workflow status. MCP exposes the same data in `get_card` and `list_cards`, and accepts versioned changes through `update_card_relationships` and `update_card_checklist`.
 
 ## Status and feedback
 
-The owner accepts new ideas and resolves feedback requests. Only the owner can change a New card’s status or move a card into Accepted from another status. After acceptance, agents can move cards through the workflow, including putting work On Hold, marking it Done, and reopening it. `start_card` requires Ready and moves the card to In Progress.
+Only the owner can change a New card’s status or move a card into Accepted from another status. Once work is Ready, agents use `start_card` to move it to In Progress. When implementation and its checks are complete, the agent moves the card to Feedback and can leave a comment describing what changed and how it was verified.
 
-While a blocking feedback request is open, only the owner can change the card’s status. Nonblocking questions stay attached during moves. Both owners and agents can reorder cards within their current status.
+Only the owner can move a card out of Feedback. Return it to Ready for fixes and add a comment with the requested changes. The owner can attach that comment to the move itself or add it separately beforehand. Move the card to Release to approve the release procedure, or directly to Done when a release is unnecessary.
+
+Release uses the existing API and MCP value `releasing`. After the owner approves, the agent follows the project’s release procedure and verifies its required CI checks, version tag, published release, and deployment. The agent can move the card to Done from Release once those steps succeed. If a release step fails, the agent leaves the card in Release and records the blocker.
+
+During the upgrade, cards last placed in Release by the owner keep their status. Other cards in the old Releasing status return to Feedback for review, with their history intact.
+
+While a blocking attention request is open, only the owner can change the card’s status. Nonblocking questions stay attached during moves. Both owners and agents can reorder cards within their current status.
 
 ## Card and lane workflows
 
-To merge two cards, choose the card to keep and resolve any open question on the source first. If an active card has an unfinished blocking prerequisite on the source, complete the source or change the prerequisite before merging. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, answers, relationships, and checklist. The owner or a scoped agent can restore that source independently.
+To merge two cards, choose the card to keep and resolve any open question on the source first. If an active card has an unfinished blocking prerequisite on the source, complete the source or change the prerequisite before merging. The destination keeps its workflow position. Nagare combines the descriptions and tags unless you supply replacements. The source goes to Archive with its status, discussion, answers, relationships, and checklist. Only the owner can merge a source card in Feedback or restore a card archived in Feedback.
 
 Splitting keeps the original card and creates the smaller tasks in New. Children use the original lane by default. You can supply a remaining description for the original. Card operations use the current versions and apply together, so retrying with stale versions returns a conflict.
 
@@ -60,7 +66,7 @@ Owners and agents can add plain-text comments to cards in accessible projects. E
 
 ## Archive
 
-Archive an individual card from its details at any status once its attention request is resolved. An agent can use `list_archived_cards`, `archive_card`, and `restore_card` in its project. Archived cards are read-only and appear in the project’s archive. Their details, comments, and prior answer remain available. Restoring a card returns it to its saved rank in its original status and shifts other active cards when that position is occupied.
+Use **Archive card** when you decide to abandon a card in Feedback. Resolve any open attention request first. Only the owner can archive or restore cards in Feedback. Scoped agents can read the archive via `list_archived_cards` and can use `archive_card` and `restore_card` for the other statuses in their projects. Archived cards are read-only and retain their details, comments, and prior answer. Restoring a card returns it to its saved rank in its original status and shifts other active cards when that position is occupied.
 
 ## External IDs
 
@@ -70,7 +76,7 @@ Provide an optional `externalId` when creating or importing a card, such as `git
 
 Use **Export JSON** on a project board or `export_project` over MCP to get the complete project content in a versioned JSON file. It includes lane order, active and archived cards, timestamps, relationships, checklists, comments, attention history, and project activity. Credentials and operational receipts are excluded.
 
-Use **Import JSON** on a board to preview and import a document with a `cards` array. Use `import_structured_cards` over MCP. Each card needs a unique document-local `ref` and a `title`. Use `parentRef` and `prerequisites: [{ "ref": "another-card", "blocking": false }]` to link cards in the same batch, including references to later entries. Prerequisites default to blocking. Supply an existing workflow `status`, or use `completed: true` to initialize a card as Done. Structured imports can initialize any status in an accessible project. Later transitions follow the regular workflow.
+Use **Import JSON** on a board to preview and import a document with a `cards` array. Use `import_structured_cards` over MCP. Each card needs a unique document-local `ref` and a `title`. Use `parentRef` and `prerequisites: [{ "ref": "another-card", "blocking": false }]` to link cards in the same batch, including references to later entries. Prerequisites default to blocking. Supply a workflow `status`, or use `completed: true` to initialize historical work as Done. Initializing a card in Release requires the owner. Later transitions follow the regular workflow.
 
 Import supports descriptions, tags, lanes, external IDs, archived cards, and checklists with checked values and nesting. Browser and MCP input also accept checklist items with `children`. The HTTP format uses a flat array in preorder with a `depth` for each item. Batches are atomic and accept up to 500 cards, 5,000 prerequisite links, and 100 checklist items per card within a 1 MiB card request. For larger MCP batches, pass the JSON as `source` to avoid the tool’s structured argument limit. A retry with the same request ID and card data returns the original receipt.
 
@@ -101,7 +107,7 @@ With a project token, use `events/list` to discover topics, then `events/stream`
 
 Omitting the cursor starts at the current end of the project log. To include existing work, establish the cursor first and read the current board. Save the returned cursor after processing each batch, including empty filtered pages. Drain `hasMore` before waiting. Resume with the same project, topic and filters, and deduplicate by event ID on retries. Access is checked on each read, including while a push subscription is idle.
 
-Events contain identifiers, actor role, activity kind, time and available status information. Use `get_card` or `list_comments` to read current content. An event does not reserve a task. Check the latest card version before calling `start_card`.
+Events contain identifiers, actor role, activity kind, time and available status information. Use `get_card` or `list_comments` to read current content. Check the latest card version before calling `start_card`. Watch `card.status_changed` for owner moves to `releasing` and recheck the card before starting a release. The Feedback-to-Ready notification also works through `card.ready`. Read the owner’s latest comments before starting the fixes.
 
 HTTP clients can read the same underlying records in project order at `GET /api/v1/projects/{project}/changes`. Omit `after` to get an empty page with the current cursor, pass `after=0` for retained history, or pass the previous HTTP cursor as `after` to continue. Pages contain up to 50 records. Keep these numeric cursors separate from MCP subscription cursors. Readiness and unblocking records begin with version 0.5.0.
 

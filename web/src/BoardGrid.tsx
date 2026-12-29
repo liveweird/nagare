@@ -1,10 +1,12 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useColumnColors } from "./columnColors";
 import { ChevronIcon } from "./icons";
 import { RelationshipLines } from "./RelationshipLines";
 import { STATUSES, STATUS_LABEL, type Card, type Status } from "./types";
 import "./board-grid.css";
 
 const COLLAPSIBLE_STATUSES = new Set<Status>(["on_hold", "done"]);
+const CARD_DRAG_TYPE = "application/x-nagare-card";
 
 function toggled<T>(set: Set<T>, value: T): Set<T> {
   const next = new Set(set);
@@ -15,17 +17,22 @@ function toggled<T>(set: Set<T>, value: T): Set<T> {
 
 interface BoardGridProps {
   projectName: string;
+  projectSlug: string;
   cards: Card[];
   lanes: string[];
   showLines: boolean;
   selectedId?: string;
+  onMoveCard: (card: Card, status: Status) => void;
   renderCard: (card: Card) => ReactNode;
 }
 
-export function BoardGrid({ projectName, cards, lanes, showLines, selectedId, renderCard }: BoardGridProps) {
+export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, selectedId, onMoveCard, renderCard }: BoardGridProps) {
   const [collapsedStatuses, setCollapsedStatuses] = useState(new Set(COLLAPSIBLE_STATUSES));
   const [collapsedLanes, setCollapsedLanes] = useState(new Set<string>());
   const [narrowStatus, setNarrowStatus] = useState<Status>("ready");
+  const [dropStatus, setDropStatus] = useState<Status | null>(null);
+  const draggedCard = useRef<Card | null>(null);
+  const columnColors = useColumnColors(projectSlug);
   const prefix = useId();
   const columns = useMemo(() => {
     const byStatus = new Map<Status, Map<string, Card[]>>();
@@ -45,12 +52,58 @@ export function BoardGrid({ projectName, cards, lanes, showLines, selectedId, re
     return byStatus;
   }, [cards]);
 
+  const selected = selectedId ? cards.find((card) => card.id === selectedId) : undefined;
+  const selectedStatus = selected?.status;
+  const selectedLane = selected?.lane;
+  useLayoutEffect(() => {
+    if (selectedStatus === undefined || selectedLane === undefined) return;
+    setNarrowStatus(selectedStatus);
+    setCollapsedStatuses((previous) => previous.has(selectedStatus) ? toggled(previous, selectedStatus) : previous);
+    setCollapsedLanes((previous) => previous.has(selectedLane) ? toggled(previous, selectedLane) : previous);
+  }, [selectedId, selectedStatus, selectedLane]);
+
   const visibleLanes = lanes.length > 0 ? lanes : ["General"];
   const count = (status: Status) => Array.from(columns.get(status)?.values() ?? [])
     .reduce((total, pile) => total + pile.length, 0);
   const toggleStatus = (status: Status) => {
     if (status === narrowStatus && !collapsedStatuses.has(status)) setNarrowStatus("ready");
     setCollapsedStatuses((previous) => toggled(previous, status));
+  };
+
+  const stopDragging = () => {
+    draggedCard.current = null;
+    setDropStatus(null);
+  };
+  const startDragging = (event: DragEvent, card: Card) => {
+    draggedCard.current = card;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(CARD_DRAG_TYPE, card.id);
+  };
+  const dropTarget = (status: Status) => {
+    const draggingHere = (event: DragEvent) => {
+      const card = draggedCard.current;
+      return card && card.status !== status && event.dataTransfer.types.includes(CARD_DRAG_TYPE) && cards.some((current) => current.id === card.id);
+    };
+    return {
+      "data-drop-target": dropStatus === status || undefined,
+      onDragOver: (event: DragEvent) => {
+        if (!draggingHere(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setDropStatus(status);
+      },
+      onDragLeave: (event: DragEvent) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setDropStatus((current) => current === status ? null : current);
+      },
+      onDrop: (event: DragEvent) => {
+        const card = draggedCard.current;
+        if (!card || !draggingHere(event) || event.dataTransfer.getData(CARD_DRAG_TYPE) !== card.id) return;
+        event.preventDefault();
+        stopDragging();
+        onMoveCard(card, status);
+      },
+    };
   };
 
   return (
@@ -80,7 +133,7 @@ export function BoardGrid({ projectName, cards, lanes, showLines, selectedId, re
             {STATUSES.map((status) => {
               const collapsed = collapsedStatuses.has(status);
               return (
-                <header className={`swimlane-status status-${status}`} key={status} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined}>
+                <header className={`swimlane-status status-${status}`} key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...dropTarget(status)}>
                   <h2 className={collapsed ? "sr-only" : undefined} id={`${prefix}-${status}`}>{STATUS_LABEL[status]}</h2>
                   {!collapsed && <span className="status-count">{count(status)}</span>}
                   {COLLAPSIBLE_STATUSES.has(status) && (
@@ -90,7 +143,7 @@ export function BoardGrid({ projectName, cards, lanes, showLines, selectedId, re
                       aria-expanded={!collapsed}
                       onClick={() => toggleStatus(status)}
                     >
-                      {collapsed ? <><span>{status === "on_hold" ? "Hold" : "Done"}</span><strong>{count(status)}</strong></> : <ChevronIcon />}
+                      {collapsed ? <><span className="status-toggle-label">{STATUS_LABEL[status]}</span><strong>{count(status)}</strong></> : <ChevronIcon />}
                     </button>
                   )}
                 </header>
@@ -115,11 +168,11 @@ export function BoardGrid({ projectName, cards, lanes, showLines, selectedId, re
                     const pile = columns.get(status)?.get(lane) ?? [];
                     const collapsed = collapsedStatuses.has(status);
                     return (
-                      <div className="swimlane-cell" key={status} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined}
+                      <div className="swimlane-cell" key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...dropTarget(status)}
                         role={pile.length > 0 ? "group" : undefined} aria-labelledby={pile.length > 0 ? `${labelId} ${prefix}-${status}` : undefined}>
                         {collapsed && pile.length > 0
                           ? <button className="collapsed-stack" aria-label={`Show ${pile.length} cards in ${STATUS_LABEL[status]}, ${lane}`} onClick={() => toggleStatus(status)}>{pile.length}</button>
-                          : pile.map((card) => <div key={card.id} data-board-card={card.id}>{renderCard(card)}</div>)}
+                          : pile.map((card) => <div key={card.id} data-board-card={card.id} draggable onDragStart={(event) => startDragging(event, card)} onDragEnd={stopDragging}>{renderCard(card)}</div>)}
                       </div>
                     );
                   })}

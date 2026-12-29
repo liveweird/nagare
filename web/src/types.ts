@@ -1,4 +1,4 @@
-export const STATUSES = ["new", "accepted", "ready", "in_progress", "on_hold", "releasing", "done"] as const;
+export const STATUSES = ["new", "accepted", "ready", "in_progress", "on_hold", "feedback", "releasing", "done"] as const;
 
 export type Status = (typeof STATUSES)[number];
 export type Actor = "owner" | "agent";
@@ -164,6 +164,7 @@ export const STATUS_LABEL: Record<Status, string> = {
   ready: "Ready",
   in_progress: "In progress",
   on_hold: "On hold",
-  releasing: "Releasing",
+  feedback: "Feedback",
+  releasing: "Release",
   done: "Done",
 };

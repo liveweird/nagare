@@ -541,7 +541,7 @@ function buildServer(backend: BackendClient): McpServer {
     "import_structured_cards",
     {
       title: "Import structured cards",
-      description: "Create up to 500 project cards with relationships. Supply cards directly, or use source for a JSON array or export_project JSON when a large batch exceeds the MCP 4096-element input limit. Source is limited to 2 MiB. References identify cards within this request; retry the same request ID and payload safely.",
+      description: "Create up to 500 project cards with relationships. Agents cannot import cards into Release. Supply cards directly, or use source for a JSON array or export_project JSON for large batches. Source is limited to 2 MiB. References identify cards within this request. Retry with the same request ID and payload.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
         requestId: requestIdSchema,
@@ -565,7 +565,7 @@ function buildServer(backend: BackendClient): McpServer {
     "archive_card",
     {
       title: "Archive a card",
-      description: "Archive a project card with resolved attention using its current version.",
+      description: "Archive a project card with resolved attention using its current version. Cards in Feedback can only be archived by the owner.",
       inputSchema: z.object(cardMutationScope),
       outputSchema: cardSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
@@ -577,7 +577,7 @@ function buildServer(backend: BackendClient): McpServer {
     "restore_card",
     {
       title: "Restore a card",
-      description: "Restore an archived card to its saved workflow position using its current version.",
+      description: "Restore an archived card to its saved workflow position using its current version. Cards archived in Feedback can only be restored by the owner.",
       inputSchema: z.object(cardMutationScope),
       outputSchema: cardSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -610,7 +610,7 @@ function buildServer(backend: BackendClient): McpServer {
     "merge_cards",
     {
       title: "Merge cards",
-      description: "Merge a source card into a destination card and archive the source, optionally replacing destination description or tags.",
+      description: "Merge a source card into a destination card and archive the source, optionally replacing destination description or tags. Only the owner can merge a source card in Feedback.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
         cardId: cardIdSchema.describe("Destination card ID"),
@@ -730,7 +730,7 @@ function buildServer(backend: BackendClient): McpServer {
     "move_card",
     {
       title: "Change a card’s status",
-      description: "Move a card to a workflow status using its current version. The owner accepts New cards, moves cards into Accepted, and handles cards with blocking feedback requests.",
+      description: "Move a card using its current version. Use feedback when implementation and its checks are complete. The owner decides where a Feedback card goes and approves releases by moving the card to Release (releasing). Once approved, follow the project's release procedure and verify the required checks and deployment before moving it from releasing to done. Only the owner can move cards out of New or into Accepted. Blocking attention reserves status changes to the owner.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
         cardId: cardIdSchema,

@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, type NagareApi } from "./api";
+import { COLUMN_COLORS, resetColumnColors, setColumnColor, useColumnColors } from "./columnColors";
 import { STATUSES, STATUS_LABEL, type ActivityEvent, type Card, type CardSearchResult, type LanesState, type Project, type ProjectOverview, type Status } from "./types";
 
-type ToolView = "overview" | "search" | "changes" | "lanes";
+const TOOL_TABS = { overview: "Overview", search: "Search", changes: "Changes", lanes: "Lanes", columns: "Column colors" } as const;
+type ToolView = keyof typeof TOOL_TABS;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong";
@@ -37,13 +39,13 @@ export function ProjectTools({ api, project, cards, initialView = "overview", on
     <dialog ref={dialog} className="project-tools-dialog" aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }} onClose={onClose}>
       <header>
-        <div><h2 id={titleId}>{project.name} tools</h2><p>Browse the project and manage its lanes.</p></div>
+        <div><h2 id={titleId}>{project.name} tools</h2><p>Browse the project and configure its board.</p></div>
         <button type="button" className="close-button" aria-label="Close project tools" onClick={onClose}>×</button>
       </header>
       <nav className="project-tools-tabs" aria-label="Project tools">
-        {(["overview", "search", "changes", "lanes"] as ToolView[]).map((item) => (
+        {(Object.keys(TOOL_TABS) as ToolView[]).map((item) => (
           <button key={item} type="button" aria-current={view === item ? "page" : undefined} onClick={() => setView(item)}>
-            {item === "overview" ? "Overview" : item === "search" ? "Search" : item === "changes" ? "Changes" : "Lanes"}
+            {TOOL_TABS[item]}
           </button>
         ))}
       </nav>
@@ -52,8 +54,32 @@ export function ProjectTools({ api, project, cards, initialView = "overview", on
         {view === "search" && <SearchPanel api={api} project={project.slug} onOpenCard={onOpenCard} />}
         {view === "changes" && <ChangesPanel api={api} project={project.slug} onOpenCard={onOpenCard} />}
         {view === "lanes" && <LanesPanel api={api} project={project.slug} cards={cards} onBoardChanged={onBoardChanged} />}
+        {view === "columns" && <ColumnColorsPanel project={project.slug} />}
       </div>
     </dialog>
+  );
+}
+
+function ColumnColorsPanel({ project }: { project: string }) {
+  const colors = useColumnColors(project);
+  const heading = useId();
+  return (
+    <section className="tools-panel" aria-labelledby={heading}>
+      <h3 id={heading}>Status column colors</h3>
+      <p className="empty-copy">Saved for this board in this browser.</p>
+      <div className="column-color-fields">
+        {STATUSES.map((status) => (
+          <label className="column-color-field" key={status}>
+            <span><span className={`column-color-swatch status-${status}`} data-column-color={colors[status]} aria-hidden="true" />{STATUS_LABEL[status]}</span>
+            <select value={colors[status] ?? "default"} onChange={(event) => setColumnColor(project, status, event.currentTarget.value)}>
+              <option value="default">Default</option>
+              {Object.entries(COLUMN_COLORS).map(([color, label]) => <option value={color} key={color}>{label}</option>)}
+            </select>
+          </label>
+        ))}
+      </div>
+      <button type="button" onClick={() => resetColumnColors(project)}>Reset column colors</button>
+    </section>
   );
 }
 
