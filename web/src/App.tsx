@@ -1409,6 +1409,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.6.2</span><h2>Lift icon</h2><p>A card moving across a board is the new Nagare logo and browser tab icon.</p></article>
       <article><span>0.6.1</span><h2>More reliable local sign-in</h2><p>Use <code>make open</code> to reach the running board even when your shell has empty Compose credential variables.</p></article>
       <article><span>0.6.0</span><h2>Local browser sign-in</h2><p>Run <code>make open</code> to sign in on this machine and stay signed in through refreshes.</p></article>
       <article><span>0.5.1</span><h2>Markdown in task details</h2><p>Open a task to read its formatted description. Use Edit details to edit the Markdown source.</p></article>
