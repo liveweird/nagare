@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 (2026-12-29)
+
+### Fixed
+
+- Task descriptions render Markdown in the details panel, including headings, lists, links, tables, and code blocks. Use **Edit details** to edit the Markdown source.
+
+### Upgrading from 0.5.0
+
+Run `make up` and reload open browser tabs.
+
 ## 0.5.0 (2026-12-29)
 
 ### Added

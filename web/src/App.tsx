@@ -1306,6 +1306,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.5.1</span><h2>Markdown in task details</h2><p>Open a task to read its formatted description. Use Edit details to edit the Markdown source.</p></article>
       <article><span>0.5.0</span><h2>Live agent subscriptions and clearer cards</h2><p>Watch project changes with MCP Events. Trace dependencies with optional arrows and manage linked cards from the redesigned details panel.</p></article>
       <article><span>0.4.0</span><h2>Project export and import</h2><p>Export project history, import structured cards, find cards by external ID, and manage advisory links and archives from the board and MCP.</p></article>
       <article><span>0.3.0</span><h2>Card relationships and checklists</h2><p>Prerequisites, subtasks, checklist progress, and bulk Markdown import from the board and MCP.</p></article>
