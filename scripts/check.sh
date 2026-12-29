@@ -50,6 +50,10 @@ compose up --build --wait --wait-timeout 90 db api gateway || {
 }
 compose build check
 compose run --no-deps --rm check npm test
-compose run --no-deps --rm check npm run test:browser
+browser_ticket=$(compose exec -T gateway node --input-type=module < scripts/read-local-ticket.mjs)
+webkit_ticket=$(compose exec -T gateway node --input-type=module < scripts/read-local-ticket.mjs)
+NAGARE_TEST_BROWSER_TICKET="$browser_ticket" NAGARE_TEST_WEBKIT_TICKET="$webkit_ticket" \
+    compose run --no-deps --rm -e NAGARE_TEST_BROWSER_TICKET -e NAGARE_TEST_WEBKIT_TICKET check npm run test:browser
+unset browser_ticket webkit_ticket
 compose up --force-recreate --wait --wait-timeout 90 db api gateway
 compose run --no-deps --rm check npm run test:persistence

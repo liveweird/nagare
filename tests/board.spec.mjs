@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test, webkit } from "@playwright/test";
 import { connectMcp } from "./mcp-client.mjs";
 
 const origin = "http://127.0.0.1:8080";
@@ -28,6 +28,46 @@ async function openInbox(page) {
     await navigation.getByRole("button", { name: /Needs you/ }).click();
     await expect(page.getByRole("heading", { name: "Needs you" })).toBeVisible();
 }
+
+async function checkLocalSignIn(page, ticket) {
+    if (!ticket) throw new Error("The isolated gateway did not provide a browser ticket");
+    await page.addInitScript(({ origin, ticket }) => {
+        if (location.origin !== origin || sessionStorage.getItem("local-launch-visited")) return;
+        sessionStorage.setItem("local-launch-visited", "true");
+        history.replaceState(null, "", `/#nagare-ticket=${ticket}`);
+    }, { origin, ticket });
+
+    const redeemed = page.waitForResponse((response) => response.url() === origin + "/api/v1/browser-session" && response.request().method() === "POST");
+    await page.goto(origin);
+    expect((await redeemed).status()).toBe(204);
+    const navigation = page.getByRole("navigation", { name: "Nagare navigation" });
+    await expect(navigation).toBeVisible();
+    await expect(page).toHaveURL(origin + "/");
+
+    const events = page.waitForResponse((response) => response.url() === origin + "/api/v1/events" && response.ok());
+    await page.reload();
+    await expect(navigation).toBeVisible();
+    await events;
+    await page.getByLabel("Owner details").click();
+    await page.getByRole("button", { name: "Disconnect" }).click();
+    await expect(page.getByLabel("Owner token")).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel("Owner token")).toBeVisible();
+}
+
+test("a local launch signs in, survives reload, and revokes the session on disconnect", async ({ page }) => {
+    await checkLocalSignIn(page, process.env.NAGARE_TEST_BROWSER_TICKET);
+});
+
+test("local sign-in and refresh work in WebKit on HTTP loopback", async () => {
+    const browser = await webkit.launch();
+    try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        await checkLocalSignIn(page, process.env.NAGARE_TEST_WEBKIT_TICKET);
+    } finally {
+        await browser.close();
+    }
+});
 
 test("an MCP question and its browser answer reach both open tabs live", async ({ page, context }) => {
     const observer = await context.newPage();

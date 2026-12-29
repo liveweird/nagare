@@ -57,6 +57,10 @@ services:
     read_only: true
     environment:
       NAGARE_API_ORIGIN: http://api:8080
+      NAGARE_OWNER_TOKEN: ${NAGARE_OWNER_TOKEN:?Run make init first}
+      NAGARE_BROWSER_PORT: ${NAGARE_PORT:-8076}
+    tmpfs:
+      - /run/nagare:uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev
     networks: [local, private]
     ports:
       - '127.0.0.1:${NAGARE_PORT:-8076}:8080'

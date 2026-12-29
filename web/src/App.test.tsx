@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +37,8 @@ describe("Nagare board handoff", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+    window.localStorage.removeItem("nagare.browser-proof");
   });
 
   it("opens an attention request and resolves it with the current card version", async () => {
@@ -54,7 +57,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
     expect(screen.getByRole("complementary", { name: "Card details: Choose release window" })).toBeInTheDocument();
@@ -81,12 +84,136 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "wrong-token");
+    await user.type(await screen.findByLabelText("Owner token"), "wrong-token");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Owner token is invalid");
     expect(screen.getByLabelText("Owner token")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Nagare navigation" })).not.toBeInTheDocument();
+  });
+
+  it("redeems a local sign-in link once, restores the session, and confirms sign-out with the gateway", async () => {
+    const ticket = "b".repeat(64);
+    window.history.replaceState(null, "", `/#nagare-ticket=${ticket}`);
+    const sessionPath = "/api/v1/browser-session";
+    let active = false;
+    let failSignOut = true;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      switch (String(input)) {
+        case sessionPath:
+          if (init?.method === "POST") {
+            expect(window.location.hash).toBe("");
+            active = true;
+          } else if (init?.method === "DELETE") {
+            if (failSignOut) return json({ detail: "Test sign-out failure" }, 503);
+            active = false;
+            return new Response(null, { status: 204 });
+          }
+          return new Response(null, { status: active ? 204 : 401 });
+        case "/api/v1/projects":
+          return active ? json({ projects: [] }) : json({ detail: "Unauthorized" }, 401);
+        case "/api/v1/events":
+          return new Response("event: ready\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+        default:
+          return json({ detail: "Unexpected request" }, 500);
+      }
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+
+    const first = render(<StrictMode><App /></StrictMode>);
+    await screen.findByRole("navigation", { name: "Nagare navigation" });
+    const proof = window.localStorage.getItem("nagare.browser-proof");
+    expect(proof).toMatch(/^[a-f0-9]{64}$/);
+    const browserRequest = { credentials: "same-origin", headers: { "X-Nagare-Browser": proof } };
+    expect(fetch.mock.calls.filter(([input]) => String(input) === sessionPath)).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledWith(sessionPath, expect.objectContaining({
+      ...browserRequest,
+      method: "POST",
+      body: JSON.stringify({ ticket }),
+      headers: { ...browserRequest.headers, "Content-Type": "application/json" },
+    }));
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects", expect.objectContaining(browserRequest));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/events", expect.objectContaining({
+      ...browserRequest, headers: { ...browserRequest.headers, Accept: "text/event-stream" },
+    })));
+    first.unmount();
+
+    render(<App />);
+    await screen.findByRole("navigation", { name: "Nagare navigation" });
+    expect(fetch).toHaveBeenCalledWith(sessionPath, expect.objectContaining({ ...browserRequest, method: "GET" }));
+    expect(screen.queryByLabelText("Owner token")).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Owner details"));
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not disconnect");
+    expect(screen.getByRole("navigation", { name: "Nagare navigation" })).toBeInTheDocument();
+
+    failSignOut = false;
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByLabelText("Owner token")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(sessionPath, expect.objectContaining({ ...browserRequest, method: "DELETE" }));
+  });
+
+  it("clears an expired sign-in link and offers a fresh launch without exposing the workspace", async () => {
+    window.history.replaceState(null, "", `/#nagare-ticket=${"c".repeat(64)}`);
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Run make open again");
+    expect(window.location.hash).toBe("");
+    expect(screen.getByLabelText("Owner token")).toBeInTheDocument();
+    expect(fetch.mock.calls.map(([input]) => input)).toEqual(["/api/v1/browser-session"]);
+  });
+
+  it("clears the ticket while a sign-in tab waits its turn to read or create the shared proof", async () => {
+    window.history.replaceState(null, "", `/#nagare-ticket=${"e".repeat(64)}`);
+    let releaseLock = () => {};
+    const queued = new Promise<void>((resolve) => { releaseLock = resolve; });
+    const request = vi.fn(async (_name: string, connect: () => Promise<unknown>) => {
+      await queued;
+      return connect();
+    });
+    const existing = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", { configurable: true, value: { request } });
+    try {
+      const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+      vi.stubGlobal("fetch", fetch);
+      render(<App />);
+
+      expect(request).toHaveBeenCalledOnce();
+      expect(window.location.hash).toBe("");
+      expect(window.localStorage.getItem("nagare.browser-proof")).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+
+      const earlierTabProof = "f".repeat(64);
+      window.localStorage.setItem("nagare.browser-proof", earlierTabProof);
+      releaseLock();
+      await screen.findByRole("alert");
+      expect(fetch).toHaveBeenCalledWith("/api/v1/browser-session", expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "X-Nagare-Browser": earlierTabProof }),
+      }));
+    } finally {
+      if (existing) Object.defineProperty(navigator, "locks", existing);
+      else Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
+  it("keeps manual sign-in available when browser site data is blocked", async () => {
+    window.history.replaceState(null, "", `/#nagare-ticket=${"d".repeat(64)}`);
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("Storage is unavailable", "SecurityError");
+    });
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Allow browser site data");
+    expect(window.location.hash).toBe("");
+    expect(screen.getByLabelText("Owner token")).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("refreshes a background board when its live event arrives", async () => {
@@ -114,7 +241,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await screen.findByRole("heading", { name: "Aleph" });
     await waitFor(() => expect(stream).toBeDefined());
@@ -143,7 +270,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
     const details = within(screen.getByRole("complementary", { name: "Card details: Choose release window" }));
@@ -178,7 +305,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
     const details = screen.getByRole("complementary", { name: "Card details: Choose release window" });
@@ -230,7 +357,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Open Choose release window" }));
     let details = screen.getByRole("complementary", { name: "Card details: Choose release window" });
@@ -271,7 +398,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     const cardTrigger = await screen.findByRole("button", { name: "Open Check the crowded board" });
     await user.click(cardTrigger);
@@ -328,7 +455,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Open Check the crowded board" }));
     const details = screen.getByRole("complementary", { name: "Card details: Check the crowded board" });
@@ -411,7 +538,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Show 1 cards in Done, Milestone 1" }));
     await user.click(await screen.findByRole("button", { name: "Open Published release notes" }));
@@ -486,7 +613,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Import Markdown" }));
     const source = screen.getByLabelText("Markdown backlog", { exact: true });
@@ -535,7 +662,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Import Markdown" }));
     await user.upload(screen.getByLabelText("Or choose a Markdown file (.md or .txt)"), new File(["- [ ] From file"], "backlog.md", { type: "text/markdown" }));
@@ -580,7 +707,7 @@ describe("Nagare board handoff", () => {
     const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await screen.findByRole("heading", { name: "Aleph" });
     await user.click(screen.getByLabelText("Owner details"));
@@ -662,7 +789,7 @@ describe("Nagare board handoff", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Owner token"), "owner-secret");
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
     await user.click(await screen.findByRole("button", { name: "Project tools" }));
     const dialog = await screen.findByRole("dialog", { name: "Aleph tools" });

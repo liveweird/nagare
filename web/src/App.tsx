@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import { ApiError, NagareApi, type BoardEvent } from "./api";
+import { ApiError, connectBrowserSession, disconnectBrowserSession, NagareApi, type BoardAccess, type BoardEvent } from "./api";
 import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
 import { RelationshipLegend, useRelationshipLines } from "./RelationshipLines";
@@ -219,18 +219,96 @@ function useWorkspace(api: NagareApi | null) {
   };
 }
 
-export function App() {
-  const [token, setToken] = useState("");
-  const [draftToken, setDraftToken] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
+const TICKET_FRAGMENT = "#nagare-ticket=";
+const BROWSER_PROOF_KEY = "nagare.browser-proof";
+const BROWSER_SIGN_IN_LOCK = "nagare.browser-sign-in";
+const LOCAL_CREDENTIAL = /^[0-9a-f]{64}$/;
 
-  if (token) {
+type OwnerConnection = { status: "checking" }
+  | { status: "connected"; access: BoardAccess }
+  | { status: "disconnected"; error?: string };
+
+async function localOwnerConnection(): Promise<OwnerConnection> {
+  let ticket: string | undefined;
+  if (window.location.hash.startsWith(TICKET_FRAGMENT)) {
+    const url = new URL(window.location.href);
+    ticket = url.hash.slice(TICKET_FRAGMENT.length);
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+    if (!LOCAL_CREDENTIAL.test(ticket)) {
+      return { status: "disconnected", error: "This sign-in link is invalid. Run make open again." };
+    }
+  }
+
+  // Sign-in tabs share both the stored proof and the cookie set by redemption.
+  if (ticket !== undefined && navigator.locks) {
+    return navigator.locks.request(BROWSER_SIGN_IN_LOCK, () => connectLocalBrowser(ticket));
+  }
+  return connectLocalBrowser(ticket);
+}
+
+async function connectLocalBrowser(ticket?: string): Promise<OwnerConnection> {
+  let browserProof: string | null;
+  try {
+    browserProof = window.localStorage.getItem(BROWSER_PROOF_KEY);
+    if (browserProof === null || !LOCAL_CREDENTIAL.test(browserProof)) {
+      if (ticket === undefined) return { status: "disconnected" };
+      browserProof = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      window.localStorage.setItem(BROWSER_PROOF_KEY, browserProof);
+    }
+  } catch {
+    return ticket === undefined ? { status: "disconnected" }
+      : { status: "disconnected", error: "Allow browser site data for Nagare, then run make open again." };
+  }
+
+  if (await connectBrowserSession(browserProof, ticket).catch(() => false)) {
+    return { status: "connected", access: { browserProof } };
+  }
+  return ticket === undefined ? { status: "disconnected" }
+    : { status: "disconnected", error: "Could not use this sign-in link. Run make open again for a new link." };
+}
+
+export function App() {
+  const [connection, setConnection] = useState<OwnerConnection>({ status: "checking" });
+  const [draftToken, setDraftToken] = useState("");
+  const initialConnection = useRef<Promise<OwnerConnection> | null>(null);
+
+  useLayoutEffect(() => {
+    let active = true;
+    let latest: Promise<OwnerConnection>;
+    const connect = (attempt: Promise<OwnerConnection>) => {
+      latest = attempt;
+      void attempt.catch((): OwnerConnection => ({ status: "disconnected", error: "Could not open the sign-in link. Run make open again." }))
+        .then((result) => { if (active && latest === attempt) setConnection(result); });
+    };
+    // StrictMode can restart the effect after the fragment has been removed. Redeem it once.
+    initialConnection.current ??= localOwnerConnection();
+    connect(initialConnection.current);
+    const reopen = () => {
+      if (!window.location.hash.startsWith(TICKET_FRAGMENT)) return;
+      setConnection({ status: "checking" });
+      connect(localOwnerConnection());
+    };
+    window.addEventListener("hashchange", reopen);
+    return () => { active = false; window.removeEventListener("hashchange", reopen); };
+  }, []);
+
+  const disconnect = useCallback(() => {
+    setConnection({ status: "disconnected" });
+    setDraftToken("");
+  }, []);
+  const invalidate = useCallback((message: string) => {
+    setConnection({ status: "disconnected", error: message });
+  }, []);
+
+  if (connection.status === "checking") return <Connecting />;
+  if (connection.status === "connected") {
     return (
       <WorkspaceApp
-        key={token}
-        token={token}
-        onDisconnect={() => { setToken(""); setDraftToken(""); setAuthError(null); }}
-        onInvalid={(message) => { setToken(""); setAuthError(message); }}
+        key={typeof connection.access === "string" ? "bearer" : "browser"}
+        access={connection.access}
+        onDisconnect={disconnect}
+        onInvalid={invalidate}
       />
     );
   }
@@ -240,27 +318,43 @@ export function App() {
       <section className="connect-panel" aria-labelledby="connect-title">
         <div className="connect-brand"><Logo size={42} /><span>Nagare</span></div>
         <h1 id="connect-title">Keep the work moving</h1>
-        <p>Connect to your local board with its owner token.</p>
-        <form onSubmit={(event) => { event.preventDefault(); if (draftToken.trim()) { setAuthError(null); setToken(draftToken.trim()); } }}>
+        <p>Run <code>make open</code> on this machine to sign in, or use your owner token.</p>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (draftToken.trim()) setConnection({ status: "connected", access: draftToken.trim() });
+        }}>
           <label htmlFor="owner-token">Owner token</label>
           <input id="owner-token" type="password" autoComplete="current-password" value={draftToken} onChange={(event) => setDraftToken(event.currentTarget.value)} required autoFocus />
           <button type="submit" className="primary-button">Open Nagare</button>
         </form>
-        {authError && <p className="form-error" role="alert">{authError}</p>}
+        {connection.error && <p className="form-error" role="alert">{connection.error}</p>}
         <p className="privacy-note">The token stays in this browser tab.</p>
       </section>
     </main>
   );
 }
 
-function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDisconnect: () => void; onInvalid: (message: string) => void }) {
+function Connecting() {
+  return (
+    <main className="connect-page">
+      <section className="connect-panel" aria-label="Connecting to Nagare">
+        <div className="connect-brand"><Logo size={42} /><span>Nagare</span></div>
+        <p role="status">Checking owner access…</p>
+      </section>
+    </main>
+  );
+}
+
+function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess; onDisconnect: () => void; onInvalid: (message: string) => void }) {
   const [railOpen, setRailOpen] = useState(false);
   const [view, setView] = useState<View>({ type: "needs" });
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [agentTokensProject, setAgentTokensProject] = useState<Project | null>(null);
   const [projectToolsProject, setProjectToolsProject] = useState<Project | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
-  const api = useMemo(() => new NagareApi(token), [token]);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectError, setDisconnectError] = useState(false);
+  const api = useMemo(() => new NagareApi(access), [access]);
   const workspace = useWorkspace(api);
   const viewRef = useRef(view);
   const ownerMenu = useRef<HTMLDetailsElement>(null);
@@ -269,13 +363,16 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
   viewRef.current = view;
 
   useEffect(() => {
+    let active = true;
     void workspace.loadProjects().then((items) => {
+      if (!active) return;
       setAuthenticated(true);
       if (items.length > 0) {
         setView({ type: "board", project: items[0].slug });
         void workspace.loadBoard(items[0].slug);
       }
-    }).catch((error) => onInvalid(errorMessage(error)));
+    }).catch((error) => { if (active) onInvalid(errorMessage(error)); });
+    return () => { active = false; };
   // The workspace callbacks only change when the API identity changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
@@ -371,16 +468,21 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
     void workspace.loadArchive(slug);
   };
 
-  if (!authenticated) {
-    return (
-      <main className="connect-page">
-        <section className="connect-panel" aria-label="Connecting to Nagare">
-          <div className="connect-brand"><Logo size={42} /><span>Nagare</span></div>
-          <p role="status">Checking owner access…</p>
-        </section>
-      </main>
-    );
-  }
+  const disconnect = async () => {
+    if (typeof access === "string") { onDisconnect(); return; }
+    setDisconnecting(true);
+    setDisconnectError(false);
+    try {
+      await disconnectBrowserSession(access.browserProof);
+    } catch {
+      setDisconnecting(false);
+      setDisconnectError(true);
+      return;
+    }
+    onDisconnect();
+  };
+
+  if (!authenticated) return <Connecting />;
 
   const currentBoard = view.type === "board" ? workspace.boards[view.project] ?? EMPTY_BOARD : EMPTY_BOARD;
   const currentArchive = view.type === "archive" ? workspace.archives[view.project] ?? EMPTY_BOARD : EMPTY_BOARD;
@@ -409,7 +511,8 @@ function WorkspaceApp({ token, onDisconnect, onInvalid }: { token: string; onDis
               ownerMenu.current?.removeAttribute("open");
               setAgentTokensProject(currentProject);
             }}>Agent tokens</button>}
-            <button onClick={onDisconnect}>Disconnect</button>
+            <button disabled={disconnecting} onClick={() => void disconnect()}>{disconnecting ? "Disconnecting…" : "Disconnect"}</button>
+            {disconnectError && <span className="form-error" role="alert">Could not disconnect. Try again.</span>}
           </div>
         </details>
       </header>
@@ -1306,6 +1409,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.6.0</span><h2>Local browser sign-in</h2><p>Run <code>make open</code> to sign in on this machine and stay signed in through refreshes.</p></article>
       <article><span>0.5.1</span><h2>Markdown in task details</h2><p>Open a task to read its formatted description. Use Edit details to edit the Markdown source.</p></article>
       <article><span>0.5.0</span><h2>Live agent subscriptions and clearer cards</h2><p>Watch project changes with MCP Events. Trace dependencies with optional arrows and manage linked cards from the redesigned details panel.</p></article>
       <article><span>0.4.0</span><h2>Project export and import</h2><p>Export project history, import structured cards, find cards by external ID, and manage advisory links and archives from the board and MCP.</p></article>

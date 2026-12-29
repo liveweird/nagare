@@ -9,9 +9,12 @@ Requires Docker with Compose and `make`. The Blood compiler, Node, package insta
 ```sh
 make init
 make up
+make open
 ```
 
-Open [Nagare](http://127.0.0.1:8076) and use the owner token from the generated `.env` file. The project selected by `NAGARE_AGENT_PROJECT` is created on first start. The browser keeps the owner token in the current tab. The gateway binds to loopback. Keep the generated tokens private.
+`make open` signs you in through the local Docker socket and opens Nagare in your desktop browser on macOS or Linux. Refresh or reopen the board in the same browser profile to continue your session. After eight hours, after **Disconnect**, or after a gateway restart, run `make open` again. The owner token in `.env` also works as a manual fallback. The project selected by `NAGARE_AGENT_PROJECT` is created on first start.
+
+Keep the gateway published on `127.0.0.1` and keep the generated tokens private. Local sign-in uses the literal loopback URL and requires access to the machine’s Docker socket. Run the board directly on loopback, without a proxy or tunnel.
 
 Use `make down` to stop without deleting your data. PostgreSQL uses a named Docker volume. To export a database backup while Nagare is running, run `docker compose exec -T db pg_dump -U nagare -d nagare -Fc > nagare.dump`. Keep the backup somewhere separate from the worktree.
 
@@ -51,7 +54,7 @@ For the original configured credential, you can load the value from the `.env` g
 export NAGARE_MCP_TOKEN="$(sed -n 's/^NAGARE_AGENT_TOKEN=//p' '/path/to/nagare/.env')"
 ```
 
-Load the appropriate token in each new terminal before launching its client. Both examples below read `NAGARE_MCP_TOKEN`, leaving the Compose variable `NAGARE_AGENT_TOKEN` available for the original configured credential. If your client already has a `nagare` entry, update its variable reference to match. Use the owner token for browser sign-in.
+Load the appropriate token in each new terminal before launching its client. Both examples below read `NAGARE_MCP_TOKEN`, leaving the Compose variable `NAGARE_AGENT_TOKEN` available for the original configured credential. If your client already has a `nagare` entry, update its variable reference to match. Use `make open` for browser sign-in.
 
 ### Codex CLI
 

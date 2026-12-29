@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 (2026-12-29)
+
+### Added
+
+- Run `make open` on the machine running Nagare to sign in as the owner without pasting a token. The launcher opens the local board in your desktop browser on macOS or Linux.
+- Refresh or reopen the board in the same browser profile to continue your session. Sessions last up to eight hours. Use **Disconnect** to sign out.
+
+### Upgrading from 0.5.1
+
+Run `make up`, then `make open` to start a local browser session.
+
 ## 0.5.1 (2026-12-29)
 
 ### Fixed

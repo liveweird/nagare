@@ -1,6 +1,8 @@
 services:
   gateway:
     ports: !reset []
+    environment:
+      NAGARE_BROWSER_PORT: '8080'
 
   check:
     build:

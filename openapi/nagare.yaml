@@ -1,8 +1,11 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.5.1
-  description: Board and handoff operations shared by the browser and the MCP adapter.
+  version: 0.6.0
+  description: |
+    Board and handoff operations shared by the browser and the MCP adapter.
+    On the configured loopback origin, the gateway also accepts a browser session
+    cookie paired with the X-Nagare-Browser proof for board API requests and events.
 security:
   - bearer: []
 paths:
@@ -32,6 +35,52 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Session' }
         default: { $ref: '#/components/responses/Problem' }
+  /api/v1/browser-session:
+    parameters:
+      - name: X-Nagare-Browser
+        in: header
+        required: true
+        description: Origin-scoped browser proof bound to the session at sign-in.
+        schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+    get:
+      operationId: checkBrowserSession
+      security: []
+      description: Check a local browser session using the cookie and its matching browser proof.
+      responses:
+        '204': { description: The browser session is active. }
+        '401': { description: The browser session is absent or invalid. }
+        '403': { description: The request is outside the configured browser origin. }
+        '404': { description: Local browser sessions are disabled. }
+    post:
+      operationId: redeemBrowserTicket
+      security: []
+      description: Redeem a ticket from the local Docker launcher on the configured loopback origin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticket]
+              properties:
+                ticket: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '204':
+          description: The gateway established a browser session.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+        '401': { description: 'The ticket is invalid, expired or already used.' }
+        '403': { description: The request is outside the configured browser origin. }
+        '404': { description: Local browser sessions are disabled. }
+    delete:
+      operationId: revokeBrowserSession
+      security: []
+      description: Revoke a local browser session using the cookie and its matching browser proof.
+      responses:
+        '204': { description: The browser session cookie was cleared. }
+        '403': { description: The request is outside the configured browser origin. }
+        '404': { description: Local browser sessions are disabled. }
   /api/v1/projects:
     get:
       operationId: listProjects
@@ -131,7 +180,7 @@ paths:
       operationId: streamBoardChanges
       summary: Watch for changes to accessible projects and boards.
       description: |
-        This gateway stream uses the same bearer credential as the board API.
+        This gateway stream uses the same bearer credential or browser session as the board API.
         Each connection begins with a `ready` event with an empty JSON object.
         A `board` event carries `{"project":"project-slug"}` after a committed
         card change in an accessible project. A `projects` event carries an
