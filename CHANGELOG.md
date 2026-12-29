@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 (2026-12-29)
+
+### Changed
+
+- The app logo and browser tab icon now use the Lift design, featuring a card moving across a board.
+
+### Upgrading from 0.6.1
+
+Run `make up`, then `make open` to start a fresh browser session.
+
 ## 0.6.1 (2026-12-29)
 
 ### Fixed
