@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import Markdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
 import { ApiError, NagareApi, type BoardEvent } from "./api";
 import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
@@ -1213,7 +1216,7 @@ function CardDetails({ api, project, card, board, archived = false, onOpenCard, 
         ) : (
           <>
             {cardDescription(card)
-              ? <p className="details-copy">{cardDescription(card)}</p>
+              ? <div className="details-copy"><Markdown remarkPlugins={[remarkGfm, remarkBreaks]}>{cardDescription(card)}</Markdown></div>
               : <p className="empty-copy">No description yet.</p>}
             {cardTags(card).length > 0 && <div className="tag-list" aria-label="Tags">{cardTags(card).map((tag) => <span key={tag}>{tag}</span>)}</div>}
           </>
