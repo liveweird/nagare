@@ -5,7 +5,11 @@ pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict } {
         match load_config() {
             .Bad(problems) => refuse(problems)?,
             .Ok(config) => {
-                provide { sql.pg.Open(config.database), NagareApp(route_table(), config.owner_token.clone(), config.agent_token.clone(), config.agent_project.clone()) } {
+                provide {
+                    crypto.Unaudited, tls.Unaudited,
+                    sql.pg.Open(config.database),
+                    NagareApp(route_table(), config.owner_token.clone(), config.agent_token.clone(), config.agent_project.clone()),
+                } {
                     serve(config.agent_project)?
                 }
             },
