@@ -148,4 +148,6 @@ make check
 
 Replace the example subnets with ranges that are free on your machine. Both variables need a non-empty value to enable the override.
 
-Blood is pinned to 0.0.23 in the workspace and Docker toolchain. The installer in `docker/blood` is the unmodified upstream copy used by Aleph for that release, with its [MIT license](docker/blood/LICENSE). The Docker build verifies the installer checksum before running it. Upgrade the pin in both places and run the full gate together.
+Blood is pinned to 0.0.28 in the [workspace](server/workspace.blood) and [Dockerfile](Dockerfile). The Docker build verifies the checksum of the [MIT-licensed installer](docker/blood/LICENSE) originally vendored from Aleph for Blood 0.0.23. Nagare uses Blood’s built-in `crypto.Unaudited` and `tls.Unaudited` providers for local PostgreSQL connections. [Blood warns against production use](https://github.com/anomalyco/blood/releases/tag/v0.0.28) of these providers.
+
+For upgrades, review the release migrations, update both pins, run `blood pkg update` in the toolchain container to refresh `server/package.lock`, and run `make check`.

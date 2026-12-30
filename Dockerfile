@@ -8,7 +8,7 @@ RUN apt-get update \
 COPY --chown=blood:blood docker/blood/install.sh /home/blood/install.sh
 USER blood
 RUN printf '%s  %s\n' 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3 /home/blood/install.sh \
-    | sha256sum -c - && sh /home/blood/install.sh --version 0.0.23
+    | sha256sum -c - && sh /home/blood/install.sh --version 0.0.28
 ENV PATH=/home/blood/.blood/bin:$PATH \
     BLOOD_CC=/usr/bin/clang-18 \
     BLOOD_CACHE_DIR=/cache/blood

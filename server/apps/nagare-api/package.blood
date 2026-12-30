@@ -1,12 +1,14 @@
 Package {
     name: "nagare-api"
-    version: "0.7.0"
+    version: "0.7.1"
     entry: "nagare_api.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
+        Dep { name: "crypto", source: .Blood },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
     ]
 }
