@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1 (2026-12-31)
+
+### Changed
+
+- Updated the Blood compiler and backend packages from 0.0.23 to 0.0.28. The API now selects Blood’s built-in providers for PostgreSQL authentication and TLS explicitly. Existing connection settings and the database schema are unchanged.
+
+### Upgrading from 0.7.0
+
+Run `make up` to rebuild the local stack, then `make open` to start a fresh browser session.
+
 ## 0.7.0 (2026-12-29)
 
 ### Added
