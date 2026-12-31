@@ -759,7 +759,7 @@ describe("Nagare board handoff", () => {
     await user.click(screen.getByRole("button", { name: "Import 1 card" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Gateway timed out");
     await user.click(screen.getByRole("button", { name: "Import 1 card" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Imported 1 card.");
+    expect(await within(screen.getByRole("main")).findByRole("status")).toHaveTextContent("Imported 1 card.");
     expect(importExport).toHaveFocus();
     expect(await screen.findByRole("link", { name: "Open <b>New task</b>" })).toBeInTheDocument();
     expect(randomUUID).toHaveBeenCalledTimes(1);

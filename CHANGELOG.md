@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 (2026-12-31)
+
+### Added
+
+- The status light beside **Owner** shows whether the backend is reachable, being checked, or unreachable. Hover or focus it to see the last successful check or a failure reason. The light updates when the connection recovers.
+
+### Upgrading from 0.7.1
+
+Run `make up` to rebuild the local stack and `make open` to sign in again.
+
 ## 0.7.1 (2026-12-31)
 
 ### Changed
