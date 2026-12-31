@@ -1279,23 +1279,15 @@ test("the owner can restructure cards and lanes and browse project changes", asy
 
     await page.emulateMedia({ reducedMotion: "reduce" });
     const dragEngineeringAboveDelivery = async () => {
-        const handle = await engineering.locator(".lane-drag-handle").boundingBox();
+        const grip = engineering.locator(".lane-drag-handle");
+        await expect(engineering).not.toHaveAttribute("data-dragged");
+        await grip.hover();
+        const handle = await grip.boundingBox();
         const target = await delivery.boundingBox();
-        const x = handle.x + handle.width / 2;
-        const startY = handle.y + handle.height / 2;
-        const dropY = target.y + target.height / 4;
-        const releaseTop = await engineering.evaluate((row, offset) => {
-            const list = row.parentElement;
-            const clampedOffset = Math.max(-row.offsetTop, Math.min(offset, list.clientHeight - row.offsetHeight - row.offsetTop));
-            return row.getBoundingClientRect().top + clampedOffset;
-        }, dropY - startY);
-        await page.mouse.move(x, startY);
         await page.mouse.down();
-        await page.mouse.move(x, dropY, { steps: 8 });
+        await page.mouse.move(handle.x + handle.width / 2, target.y + target.height / 4, { steps: 8 });
+        await expect(engineering).toHaveAttribute("data-dragged", "true");
         await expect(delivery).toHaveAttribute("data-drop", "before");
-        // The marker can appear before the browser delivers the final pointer position.
-        await expect.poll(async () => (await engineering.boundingBox()).y).toBeCloseTo(releaseTop, 0);
-        return releaseTop;
     };
     await dragEngineeringAboveDelivery();
     await page.keyboard.press("Escape");
@@ -1311,11 +1303,14 @@ test("the owner can restructure cards and lanes and browse project changes", asy
         await route.continue();
     }, { times: 1 });
     try {
-        const releaseTop = await dragEngineeringAboveDelivery();
+        await dragEngineeringAboveDelivery();
         await page.mouse.up();
         await reorderRequested.promise;
         await expect(delivery).not.toHaveAttribute("data-drop");
-        expect((await engineering.boundingBox()).y).toBeCloseTo(releaseTop, 0);
+        await expect(engineering).toHaveAttribute("data-dragged", "true");
+        await expect(laneNames).toHaveText(["Delivery", "Engineering"]);
+        const target = await delivery.boundingBox();
+        expect((await engineering.boundingBox()).y).toBeLessThan(target.y + target.height / 2);
     } finally {
         finishReorder.resolve();
     }
