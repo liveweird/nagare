@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0 (2026-12-31)
+
+### Added
+
+- Open **Search → Tags** on the board and select one or more labels. A card matches when it has every selected tag. Tag filters combine with the other search criteria and stay active when you collapse Search.
+
+### Upgrading from 0.14.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in again.
+
 ## 0.14.0 (2026-12-31)
 
 ### Added

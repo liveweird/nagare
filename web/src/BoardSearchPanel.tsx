@@ -57,7 +57,6 @@ function FilterChoices<T extends string>({ name, options, selected, label, onCha
 
 export function BoardSearchPanel({ id, titleInput, criteria, onChange, onClear, statuses, lanes, tags }: BoardSearchPanelProps) {
   const invalidTime = criteria.changedAmount !== "" && boardCutoff(criteria, 0) === null;
-  const tagOptions = criteria.tag && !tags.includes(criteria.tag) ? [...tags, criteria.tag] : tags;
   return (
     <section className="board-search" id={id} aria-label="Board search filters">
       <div className="board-search-content">
@@ -68,12 +67,6 @@ export function BoardSearchPanel({ id, titleInput, criteria, onChange, onClear, 
           <label>Description
             <input type="search" value={criteria.description} onChange={(event) => onChange({ ...criteria, description: event.currentTarget.value })} />
           </label>
-          <label>Tag
-            <select value={criteria.tag} onChange={(event) => onChange({ ...criteria, tag: event.currentTarget.value })}>
-              <option value="">Any tag</option>
-              {tagOptions.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
-            </select>
-          </label>
         </div>
         <div className="board-search-choices">
           <FilterChoices name="Statuses" options={statuses} selected={criteria.statuses}
@@ -82,6 +75,9 @@ export function BoardSearchPanel({ id, titleInput, criteria, onChange, onClear, 
           <FilterChoices name="Lanes" options={lanes} selected={criteria.lanes}
             onChange={(lanes) => onChange({ ...criteria, lanes })}
             hint="Match any selected lane." empty="No lanes on this board." />
+          <FilterChoices name="Tags" options={tags} selected={criteria.tags}
+            onChange={(tags) => onChange({ ...criteria, tags })}
+            hint="Match all selected tags." empty="No tags on this board." />
           <FilterChoices name="Flags" options={BOARD_FLAGS} selected={criteria.flags}
             label={(flag) => FLAG_LABELS[flag]} onChange={(flags) => onChange({ ...criteria, flags })}
             hint="Match all selected flags." />
