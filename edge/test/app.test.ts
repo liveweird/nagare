@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { createApp } from "../src/app.js";
 import { BackendClient } from "../src/backend.js";
+import type { AgentRunReport } from "../src/domain.js";
 import type { BoardInvalidation } from "../src/events.js";
 
 const agentToken = "test-agent-token-is-long-enough";
@@ -218,6 +219,7 @@ test("requires a Blood-verified agent session before MCP dispatch", async () => 
     "split_lane",
     "move_card",
     "start_card",
+    "report_card_run",
     "request_attention",
   ]);
   assert.equal(sessionRequests, 3);
@@ -831,6 +833,22 @@ test("publishes only newly created structured imports", async () => {
   await backend.importStructuredCards("nagare", input);
   await assert.rejects(backend.importStructuredCards("nagare", input));
   assert.deepEqual(published, [{ type: "board", project: "nagare" }]);
+});
+
+test("publishes agent report changes without invalidating the board on replay", async () => {
+  const published: BoardInvalidation[] = [];
+  const responses = [true, false, true, false].map(recorded => new Response(
+    JSON.stringify({ recorded }),
+    { headers: { "content-type": "application/json", ...(!recorded && { "x-nagare-run-replay": "1" }) } },
+  ));
+  const backend = new BackendClient("http://api.example", "Bearer agent", async () => responses.shift()!, event => published.push(event));
+  const report: AgentRunReport = { runId: "test-run", sequence: 1, client: "codex", state: "active", estimateMinutes: null, usage: [] };
+  assert.deepEqual(await backend.reportCardRun("nagare", "1", report), { recorded: true });
+  assert.deepEqual(await backend.reportCardRun("nagare", "1", report), { recorded: false });
+  const relay = () => backend.relay("/api/v1/projects/nagare/cards/1/runs", { method: "POST" });
+  assert.deepEqual(await (await relay()).json(), { recorded: true });
+  assert.deepEqual(await (await relay()).json(), { recorded: false });
+  assert.deepEqual(published, [{ type: "board", project: "nagare" }, { type: "board", project: "nagare" }]);
 });
 
 test("publishes only committed, recognized mutations", async () => {

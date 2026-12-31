@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import { AgentActivityDetails, CardAgentActivity } from "./AgentActivity";
 import { ApiError, connectBrowserSession, disconnectBrowserSession, NagareApi, type BoardAccess, type BoardEvent } from "./api";
 import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
@@ -9,6 +10,7 @@ import { BoardToolbar } from "./BoardToolbar";
 import { RelationshipLegend, useRelationshipLines } from "./RelationshipLines";
 import { CardWorkflows } from "./CardWorkflows";
 import { CardDependencies } from "./CardDependencies";
+import { CardStatusHistory } from "./CardStatusHistory";
 import { ConnectionStatus } from "./ConnectionStatus";
 import { ArchiveIcon, AttentionIcon, ChevronIcon, CommentIcon, CopyLinkIcon, EditIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, SaveIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
@@ -17,6 +19,7 @@ import { ProjectTools } from "./ProjectTools";
 import { archiveHref, boardHref, cardHref, followWorkspaceLink, readWorkspaceRoute, routeHref, type CardLocation, type WorkspaceRoute } from "./routes";
 import { StructuredImporter } from "./StructuredImporter";
 import { TaskDetailsFrame } from "./TaskDetailsFrame";
+import { compactAge } from "./time";
 import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type ImportCandidate, type ImportPreview, type ImportSkip, type Project, type Status } from "./types";
 
 type View = { type: "needs" } | { type: "board"; project: string; lane?: string } | { type: "archive"; project: string } | { type: "changelog" };
@@ -78,22 +81,15 @@ const IMPORT_SKIP_LABEL: Record<ImportSkip["reason"], string> = {
   "already-active": "Already active",
 };
 
-export function compactAge(iso: string | null | undefined, now = Date.now()): string | null {
-  if (!iso) return null;
-  const timestamp = Date.parse(iso);
-  if (!Number.isFinite(timestamp)) return null;
-  const minutes = Math.max(0, Math.floor((now - timestamp) / 60_000));
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
 export function mergeLocalCard(board: Board, card: Card): Board {
   const current = board.cards.find((candidate) => candidate.id === card.id);
   if (!current) return { ...board, cards: [...board.cards, { ...card, commentCount: cardCommentCount(card) }] };
   const winner = current.version >= card.version ? current : card;
-  const merged = mergeCommentMetadata(winner, current, card);
+  const merged = {
+    ...mergeCommentMetadata(winner, current, card),
+    agentRun: current.agentRun ?? card.agentRun,
+    agentUsage: current.agentRun ? current.agentUsage : card.agentUsage,
+  };
   return { ...board, cards: board.cards.map((candidate) => candidate.id === card.id ? merged : candidate) };
 }
 
@@ -107,7 +103,7 @@ export function reconcileBoard(current: Board, incoming: Board, preserveLocal: b
     const local = localCards.get(card.id);
     if (!local) return [card.id, { ...card, commentCount: cardCommentCount(card) }] as const;
     const winner = preserveLocal && local.version > card.version ? local : card;
-    return [card.id, mergeCommentMetadata(winner, local, card)] as const;
+    return [card.id, { ...mergeCommentMetadata(winner, local, card), agentRun: card.agentRun, agentUsage: card.agentUsage }] as const;
   }));
   if (!preserveLocal) return { cards: Array.from(cards.values()), ...(incoming.lanes ? { lanes: incoming.lanes } : {}) };
   for (const card of current.cards) {
@@ -1146,6 +1142,7 @@ function BoardCard({ project, card, lane, selected, onSelect, linkRef }: { proje
           {card.attention.blocking ? <AttentionIcon /> : <QuestionIcon />}
           {card.attention.blocking ? "Blocked" : card.attention.requestedBy === "agent" ? "Question" : "Attention"}
         </span>}
+        {card.agentRun && (card.status === "in_progress" || card.status === "releasing") && <CardAgentActivity run={card.agentRun} statusSince={card.statusSince} />}
         <span className="card-recency">
           {recentlyUpdated && <span className="recent-dot" title="Updated within the last hour"><span className="sr-only">Recently updated. </span></span>}
           {statusAge && <span title={`In ${STATUS_LABEL[card.status].toLowerCase()} since ${card.statusSince}`}>In status {statusAge}</span>}
@@ -1494,6 +1491,7 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
           </>
         )}
       </section>
+      <AgentActivityDetails card={card} />
       {!archived && <section className="details-section position-section">
         <h3 id={laneId + "-heading"}><MoveIcon />Position</h3>
         {card.status === "feedback" && <p className="field-note">Review the work and move it to Ready for changes, Release to approve shipping, or Done if it needs no release.</p>}
@@ -1523,6 +1521,7 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
         </form>
       </section>}
       <CardDependencies api={api} project={project} card={card} board={board} archived={archived} onOpen={onOpenCard} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} />
+      <CardStatusHistory api={api} project={project} card={card} />
       <section className="details-section comments-section" aria-labelledby={`${commentId}-heading`}>
         <div className="details-heading">
           <h3 id={`${commentId}-heading`}><CommentIcon />Comments <span className="comment-count">{cardCommentCount(card)}</span></h3>
@@ -1596,6 +1595,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.12.0</span><h2>Status history and agent usage</h2><p>Card details show time spent in each status and recorded tokens from tracked agent runs. A subscribed coding session can receive Ready notifications.</p></article>
       <article><span>0.11.0</span><h2>Task IDs on board cards</h2><p>Each card shows its Nagare ID in a small tinted badge, so you can find it by number.</p></article>
       <article><span>0.10.0</span><h2>Board views and card order</h2><p>Switch lane grouping, open a bookmarkable single-lane view, collapse individual piles, and drag cards to change their rank.</p></article>
       <article><span>0.9.0</span><h2>Live card movement</h2><p>Visible cards slide into their new columns when their status changes. Nagare respects your reduced-motion setting.</p></article>

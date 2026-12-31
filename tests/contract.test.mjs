@@ -12,6 +12,7 @@ const project = process.env.NAGARE_AGENT_PROJECT;
 const projectPath = "/api/v1/projects/{project}";
 const cardPath = projectPath + "/cards/{id}";
 const commentsPath = cardPath + "/comments";
+const runsPath = cardPath + "/runs";
 const markdownImportPath = projectPath + "/imports/markdown";
 const agentTokensPath = projectPath + "/agent-tokens";
 const revokeTokenPath = agentTokensPath + "/{id}/revoke";
@@ -601,6 +602,85 @@ test("scoped MCP bulk imports review and commit Markdown through the shared API"
     assert.ok(batch.every((card) => card.status === "new" && card.lane === "MCP bulk intake"));
     const { events: activity } = await call("GET", projectPath + "/activity", { token: owner, params: { project } });
     assert.equal(activity.filter((entry) => cardIds.includes(entry.cardId) && entry.actor === "agent" && entry.kind === "created").length, 2);
+});
+
+test("card run snapshots share the HTTP, MCP and live board views", async (t) => {
+    const newCard = await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project }, body: { title: "Track agent usage across runs" },
+    });
+    const params = { project, id: newCard.id };
+    const card = await call("POST", cardPath + "/move", {
+        token: owner, params, body: { status: "in_progress", expectedVersion: newCard.version },
+    });
+    const readCard = () => call("GET", cardPath, { token: owner, params });
+    const report = (body, status = 200) => call("POST", runsPath, { token: agent, params, body, status });
+    const snapshot = {
+        runId: "contract-claude-run",
+        client: "claude_code",
+        sequence: 1,
+        state: "active",
+        estimateMinutes: { min: 10, max: 20 },
+        usage: [{ model: "claude-example", inputTokens: 110, outputTokens: 23, cachedInputTokens: 90 }],
+    };
+    const rpc = await connectMcp(origin, agent);
+    const tool = (id, name, args) => rpc({ id, method: "tools/call", params: { name, arguments: args } });
+    const event = await openEvents(t, owner);
+    assert.deepEqual(await event(), { type: "ready", data: {} });
+
+    const first = await tool(2, "report_card_run", { project, cardId: card.id, ...snapshot });
+    assert.notEqual(first.isError, true, JSON.stringify(first));
+    assert.deepEqual(first.structuredContent, { recorded: true });
+    assert.deepEqual(await event(), { type: "board", data: { project } });
+    const active = await readCard();
+    assert.equal(active.agentRun.state, "active");
+    assert.deepEqual(active.agentRun.estimateMinutes, snapshot.estimateMinutes);
+    assert.equal(Date.parse(active.agentRun.expiresAt) - Date.parse(active.agentRun.updatedAt), 120_000);
+    assert.equal(active.agentRun.runId, undefined);
+    assert.equal(active.version, card.version);
+    assert.equal(active.statusSince, card.statusSince);
+    assert.equal(active.updatedAt, card.updatedAt);
+    assert.equal(active.rank, card.rank);
+    assert.equal(active.agentUsage[0].cachedInputTokens, 90);
+
+    assert.deepEqual(await report(snapshot), { recorded: false });
+    assert.deepEqual(await readCard(), active);
+    await report({ ...snapshot, state: "idle" }, 409);
+    await call("POST", runsPath, { token: agent, params: { ...params, project: "other-project" }, body: snapshot, status: 403 });
+
+    await report({
+        ...snapshot, runId: "contract-codex-run", client: "codex", state: "finished", estimateMinutes: null,
+        usage: [{ model: null, inputTokens: 75, outputTokens: 11, reasoningOutputTokens: 4 }],
+    });
+    await report({
+        ...snapshot, runId: "contract-earlier-claude-run", state: "finished", estimateMinutes: null,
+        usage: [{ model: "claude-example", inputTokens: 20, outputTokens: 4 }],
+    });
+    assert.equal((await readCard()).agentRun.client, "claude_code");
+    await report({ ...snapshot, sequence: 2, state: "idle" });
+    assert.equal((await readCard()).agentRun.state, "idle");
+    await report(snapshot, 409);
+    const feedback = await call("POST", cardPath + "/move", {
+        token: agent, params, body: { status: "feedback", expectedVersion: card.version },
+    });
+    const finished = {
+        ...snapshot, sequence: 3, state: "finished", estimateMinutes: null,
+        usage: [{ model: "claude-example", inputTokens: 132, outputTokens: 29, cachedInputTokens: 105 }],
+    };
+    assert.deepEqual(await report(finished), { recorded: true });
+    assert.deepEqual(await report(finished), { recorded: false });
+    await report({ ...snapshot, sequence: 4 }, 409);
+    const completed = await readCard();
+    assert.equal(completed.version, feedback.version);
+    assert.equal(completed.agentRun.state, "finished");
+    assert.deepEqual(completed.agentUsage.map(({ model, inputTokens, outputTokens }) => ({ model, inputTokens, outputTokens })), [
+        { model: "claude-example", inputTokens: 152, outputTokens: 33 },
+        { model: null, inputTokens: 75, outputTokens: 11 },
+    ]);
+    const mcpCard = await tool(3, "get_card", { project, cardId: card.id });
+    assert.notEqual(mcpCard.isError, true, JSON.stringify(mcpCard));
+    assert.deepEqual(mcpCard.structuredContent.agentUsage, completed.agentUsage);
+    const board = await call("GET", projectPath + "/board", { token: owner, params: { project } });
+    assert.deepEqual(board.cards.find(({ id }) => id === card.id).agentUsage, completed.agentUsage);
 });
 
 test("MCP writes notify the browser stream and use the same board API", async (t) => {
@@ -1289,6 +1369,51 @@ test("MCP Events discover, poll and resume actionable transitions in project ord
     assert.equal((await rpc("events/poll", { name: "card.ready", arguments: scope, cursor: relisted.cursor })).error.code, -32602);
 });
 
+test("MCP Events push resumes Ready notifications without replaying the last delivery", async t => {
+    const scope = { project };
+    const { token } = await call("POST", agentTokensPath, {
+        token: owner, status: 201, params: scope, body: { label: "Ready notification delivery" },
+    });
+    const { id } = await call("POST", projectPath + "/cards", {
+        token: owner, params: scope, status: 201, body: { title: "Ready notification target" },
+    });
+    const arguments_ = { project, actor: "owner", cardId: id };
+    const open = async cursor => {
+        const controller = new AbortController();
+        t.after(() => controller.abort());
+        const next = await eventRequest(origin, token, "events/stream", {
+            name: "card.ready", arguments: arguments_, cursor,
+        }, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+        assert.equal(typeof next, "function", JSON.stringify(next));
+        assert.equal((await next()).method, "notifications/events/active");
+        return { next, controller };
+    };
+    const move = (status, expectedVersion) => call("POST", cardPath + "/move", {
+        token: owner, params: { project, id }, body: { status, expectedVersion },
+    });
+
+    const first = await open();
+    const accepted = await move("accepted", 1);
+    const ready = await move("ready", accepted.version);
+    const delivery = await first.next();
+    assert.equal(delivery.method, "notifications/events/event");
+    assert.equal(delivery.params.data.cardId, id);
+    assert.equal(delivery.params.data.actor, "owner");
+    first.controller.abort();
+
+    const working = await move("in_progress", ready.version);
+    await move("ready", working.version);
+    const resumed = await open(delivery.params.cursor);
+    const replay = await resumed.next();
+    assert.equal(replay.method, "notifications/events/event");
+    assert.equal(replay.params.data.cardId, id);
+    assert.notEqual(replay.params.eventId, delivery.params.eventId);
+    const caughtUp = await eventRequest(origin, token, "events/poll", {
+        name: "card.ready", arguments: arguments_, cursor: replay.params.cursor,
+    });
+    assert.deepEqual(caughtUp.result.events, []);
+});
+
 test("MCP Events push filters comments, reconnects and terminates on revocation", async t => {
     const scope = { project };
     const { credential, token } = await call("POST", agentTokensPath, {
@@ -1329,4 +1454,41 @@ test("MCP Events push filters comments, reconnects and terminates on revocation"
     await call("POST", revokeTokenPath, { token: owner, params: { project, id: credential.id } });
     const end = await resumed.next();
     assert.equal(end.method, "notifications/events/terminated", JSON.stringify(end));
+});
+
+test("card status history preserves chronological visits and scope through archive and restore", async () => {
+    const historyPath = cardPath + "/status-history";
+    const { cardIds: [id] } = await call("POST", projectPath + "/imports/structured", {
+        token: owner, params: { project }, status: 201,
+        body: { requestId: "status-history", cards: [{ ref: "timeline", title: "Status history", status: "ready" }] },
+    });
+    const params = { project, id };
+    const initial = await call("GET", cardPath, { token: owner, params });
+    const write = (route, card, fields = {}) => call("POST", cardPath + route, {
+        token: owner, params, body: { expectedVersion: card.version, ...fields },
+    });
+    const started = await write("/move", initial, { status: "in_progress" });
+    const reordered = await write("/reorder", started);
+    const held = await write("/move", reordered, { status: "on_hold" });
+    const readyAgain = await write("/move", held, { status: "ready" });
+    const cards = [initial, started, held, readyAgain];
+    const visits = cards.map(({ status, statusSince }, index) => ({
+        status, startedAt: statusSince, endedAt: cards[index + 1]?.statusSince ?? null,
+    }));
+    assert.deepEqual(await call("GET", historyPath, { token: owner, params }), { visits });
+    assert.deepEqual(await call("GET", historyPath, { token: agent, params }), { visits });
+
+    const archived = await write("/archive", readyAgain);
+    assert.deepEqual(await call("GET", historyPath, { token: agent, params }), {
+        visits: [...visits.slice(0, -1), { ...visits.at(-1), endedAt: archived.archivedAt }],
+    });
+    await write("/restore", archived);
+    assert.deepEqual(await call("GET", historyPath, { token: owner, params }), { visits });
+
+    await call("GET", historyPath, { params, status: 401 });
+    const otherProject = "status-history-other";
+    await call("POST", "/api/v1/projects", { token: owner, status: 201, body: { slug: otherProject, name: "Other project" } });
+    const otherParams = { project: otherProject, id };
+    await call("GET", historyPath, { token: agent, params: otherParams, status: 403 });
+    await call("GET", historyPath, { token: owner, params: otherParams, status: 404 });
 });

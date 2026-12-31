@@ -37,6 +37,33 @@ export interface ChecklistItem {
   depth?: number;
 }
 
+export interface TokenUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number | null | undefined;
+  cacheWriteInputTokens?: number | null | undefined;
+  reasoningOutputTokens?: number | null | undefined;
+}
+
+export interface AgentRunSnapshot {
+  client: "claude_code" | "codex" | "other";
+  state: "active" | "idle" | "finished";
+  estimateMinutes: { min: number; max: number } | null;
+  usage: TokenUsage[];
+}
+
+export interface AgentRun extends AgentRunSnapshot {
+  startedAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface AgentRunReport extends AgentRunSnapshot {
+  runId: string;
+  sequence: number;
+}
+
 export type RelationshipChange = { expectedVersion: number } & (
   | { action: "set_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId: string; blocking?: boolean }
   | { action: "clear_parent" }
@@ -70,6 +97,8 @@ export interface Card {
   prerequisites: RelatedCard[];
   dependents: RelatedCard[];
   checklist: ChecklistItem[];
+  agentRun?: AgentRun | null;
+  agentUsage?: TokenUsage[];
 }
 
 export interface MarkdownCandidate {

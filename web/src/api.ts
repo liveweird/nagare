@@ -1,4 +1,4 @@
-import type { ActivityPage, AgentToken, Board, Card, CardComment, CardsPage, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
+import type { ActivityPage, AgentToken, Board, Card, CardComment, CardStatusVisit, CardsPage, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
 
 interface ProblemDetails {
   detail?: string;
@@ -136,6 +136,10 @@ export class NagareApi {
 
   getCard(project: string, cardId: string, signal?: AbortSignal): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}`, { signal });
+  }
+
+  cardStatusHistory(project: string, cardId: string, signal?: AbortSignal): Promise<{ visits: CardStatusVisit[] }> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/status-history`, { signal });
   }
 
   exportProject(project: string): Promise<unknown> {

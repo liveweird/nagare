@@ -13,6 +13,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 8, name: "card_relationships_checklist", up: CARD_RELATIONSHIPS_CHECKLIST },
         sql.Migration { version: 9, name: "project_portability", up: PROJECT_PORTABILITY },
         sql.Migration { version: 10, name: "feedback_status", up: FEEDBACK_STATUS },
+        sql.Migration { version: 11, name: "agent_runs", up: AGENT_RUNS },
     ]
 }
 
@@ -182,4 +183,19 @@ WHERE c.status = 'releasing' AND (
     )
     ORDER BY e.id DESC LIMIT 1
 ) IS DISTINCT FROM 'owner';
+"#
+
+priv const AGENT_RUNS: str = r#"
+CREATE TABLE card_agent_runs (
+    card_id BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    run_id VARCHAR(80) NOT NULL,
+    client TEXT NOT NULL CHECK (client IN ('claude_code', 'codex', 'other')),
+    sequence BIGINT NOT NULL CHECK (sequence BETWEEN 1 AND 2147483647),
+    state TEXT NOT NULL CHECK (state IN ('active', 'idle', 'finished')),
+    estimate_minutes JSONB NOT NULL,
+    usage JSONB NOT NULL CHECK (jsonb_typeof(usage) = 'array'),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (card_id, run_id)
+);
 "#

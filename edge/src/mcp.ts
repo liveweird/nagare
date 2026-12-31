@@ -80,6 +80,41 @@ const commentSchema = z.object({
   author: z.enum(["owner", "agent"]),
   createdAt: z.string().datetime(),
 });
+const estimateMinuteSchema = z.number().int().min(0).max(10_080);
+const estimateSchema = z.object({ min: estimateMinuteSchema, max: estimateMinuteSchema })
+  .refine(({ min, max }) => min <= max, "Minimum estimate must not exceed the maximum");
+const tokenUsageSchema = z.object({
+  model: z.string().nullable(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative().nullish(),
+  cacheWriteInputTokens: z.number().int().nonnegative().nullish(),
+  reasoningOutputTokens: z.number().int().nonnegative().nullish(),
+});
+const agentRunSnapshotFields = {
+  client: z.enum(["claude_code", "codex", "other"]),
+  state: z.enum(["active", "idle", "finished"]),
+  estimateMinutes: estimateSchema.nullable(),
+};
+const agentRunSchema = z.object({
+  ...agentRunSnapshotFields,
+  startedAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  usage: z.array(tokenUsageSchema),
+});
+const reportedTokenCount = z.number().int().min(0).max(1_000_000_000_000);
+const reportedUsageSchema = z.array(z.object({
+  model: z.string().refine(value =>
+    value.trim() === value && codePointCount(value) >= 1 && codePointCount(value) <= 200
+    && !Array.from(value).some(character => character < " " || character === "\u007f"),
+  ).nullable(),
+  inputTokens: reportedTokenCount,
+  outputTokens: reportedTokenCount,
+  cachedInputTokens: reportedTokenCount.nullish(),
+  cacheWriteInputTokens: reportedTokenCount.nullish(),
+  reasoningOutputTokens: reportedTokenCount.nullish(),
+})).max(32).refine(usage => new Set(usage.map(entry => entry.model)).size === usage.length, "Reports require one row per model");
 const cardSchema = z.object({
   id: z.string(),
   externalId: externalIdSchema.nullable().optional(),
@@ -101,6 +136,8 @@ const cardSchema = z.object({
   prerequisites: z.array(relatedCardSchema),
   dependents: z.array(relatedCardSchema),
   checklist: z.array(z.object({ id: eventCursorSchema, text: z.string(), checked: z.boolean(), depth: z.number().int().nonnegative().optional() })),
+  agentRun: agentRunSchema.nullable().optional(),
+  agentUsage: z.array(tokenUsageSchema).optional(),
 });
 interface StructuredChecklistItem {
   text: string;
@@ -193,7 +230,7 @@ export function createNagareMcpHandler(
 
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
-    { name: "nagare", version: "0.11.0" },
+    { name: "nagare", version: "0.12.0" },
     { maxToolInputElements: 4_096, extensions: [projectEvents(backend)] },
   );
 
@@ -767,6 +804,25 @@ function buildServer(backend: BackendClient): McpServer {
       cardId,
       { status: "in_progress", expectedStatus: "ready", expectedVersion, ...(beforeCardId === undefined ? {} : { beforeCardId }) },
     )),
+  );
+
+  server.registerTool(
+    "report_card_run",
+    {
+      title: "Report an agent run",
+      description: "Report activity, measured cumulative token usage and an optional remaining-time range for a run explicitly linked to a card. Reuse a run ID and increase sequence for each new snapshot. Retry an unchanged snapshot with its original sequence. Send empty usage when no measurements are available.",
+      inputSchema: z.object({
+        project: z.string().min(1).describe("Project slug"),
+        cardId: cardIdSchema,
+        runId: requestIdSchema.describe("A new random UUID for each card-bound run"),
+        sequence: z.number().int().min(1).max(2_147_483_647),
+        ...agentRunSnapshotFields,
+        usage: reportedUsageSchema,
+      }),
+      outputSchema: z.object({ recorded: z.boolean() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, cardId, ...report }) => toolResult(() => backend.reportCardRun(project, cardId, report)),
   );
 
   server.registerTool(

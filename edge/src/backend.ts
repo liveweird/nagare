@@ -1,5 +1,6 @@
 import type {
   AddCommentResponse,
+  AgentRunReport,
   BoardResponse,
   Card,
   CardSearchPage,
@@ -20,6 +21,7 @@ import type {
 import type { BoardInvalidation } from "./events.js";
 
 const forwardedResponseHeaders = ["cache-control", "content-type", "etag", "location", "www-authenticate", "x-request-id"];
+const runReplayHeader = "x-nagare-run-replay";
 
 export interface SessionResponse {
   actor: "owner" | "agent";
@@ -126,6 +128,11 @@ export class BackendClient {
 
   getCard(project: string, cardId: string): Promise<Card> {
     return this.#json("GET", `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}`);
+  }
+
+  reportCardRun(project: string, cardId: string, input: AgentRunReport): Promise<{ recorded: boolean }> {
+    const path = `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/runs`;
+    return this.#json("POST", path, input);
   }
 
   getCardByExternalId(project: string, externalId: string): Promise<Card> {
@@ -288,7 +295,9 @@ export class BackendClient {
       ...(request.body === undefined ? {} : { body: request.body }),
       redirect: "manual",
     });
-    if (upstream.ok && request.method.toUpperCase() === "POST") this.#publishMutation(url.pathname, upstream.status);
+    if (upstream.ok && request.method.toUpperCase() === "POST" && !upstream.headers.has(runReplayHeader)) {
+      this.#publishMutation(url.pathname, upstream.status);
+    }
     const responseHeaders = new Headers();
     for (const name of forwardedResponseHeaders) {
       const value = upstream.headers.get(name);
@@ -307,7 +316,9 @@ export class BackendClient {
       redirect: "manual",
       ...(signal === undefined ? {} : { signal }),
     });
-    if (response.ok && method === "POST") this.#publishMutation(new URL(path, this.#origin).pathname, response.status);
+    if (response.ok && method === "POST" && !response.headers.has(runReplayHeader)) {
+      this.#publishMutation(new URL(path, this.#origin).pathname, response.status);
+    }
     const parsed: unknown = await readBody(response);
     if (!response.ok) throw new BackendError(response.status, parsed);
     return parsed as T;
@@ -354,6 +365,7 @@ export class BackendClient {
           || segments[6] === "attention"
           || segments[6] === "archive"
           || segments[6] === "restore"
+          || segments[6] === "runs"
         ))
         || (segments.length === 8 && segments[6] === "attention" && segments[7] === "resolve")
       );

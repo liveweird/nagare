@@ -47,6 +47,8 @@ priv fn dispatch(route: RouteSpec, req: http.Request, owner_token: str, agent_to
         .CreateCard => create_card(principal, req)?,
         .SearchCards => search_cards_handler(principal, req)?,
         .ReadCard => read_card_handler(principal, req)?,
+        .ReadStatusHistory => status_history_handler(principal, req)?,
+        .ReportCardRun => report_card_run_handler(principal, req)?,
         .ReadExternalCard => read_external_card_handler(principal, req)?,
         .UpdateDetails => update_details_handler(principal, req)?,
         .ListComments => list_comments_handler(principal, req)?,

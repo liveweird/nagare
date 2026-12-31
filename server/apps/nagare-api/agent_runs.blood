@@ -1,0 +1,181 @@
+namespace nagare_api
+
+@derive(std.Json)
+pub struct AgentModelUsage {
+    pub model: Option<str>,
+    @std.Json(rename: "inputTokens") pub input_tokens: i64,
+    @std.Json(rename: "outputTokens") pub output_tokens: i64,
+    @std.Json(rename: "cachedInputTokens") pub cached_input_tokens: Option<i64>,
+    @std.Json(rename: "cacheWriteInputTokens") pub cache_write_input_tokens: Option<i64>,
+    @std.Json(rename: "reasoningOutputTokens") pub reasoning_output_tokens: Option<i64>,
+}
+
+@derive(Copy, std.Json)
+pub struct AgentRunEstimate { pub min: i64, pub max: i64 }
+
+@derive(std.Json)
+pub struct AgentRunResponse {
+    pub client: str,
+    pub state: str,
+    @std.Json(rename: "startedAt") pub started_at: str,
+    @std.Json(rename: "updatedAt") pub updated_at: str,
+    @std.Json(rename: "expiresAt") pub expires_at: str,
+    @std.Json(rename: "estimateMinutes") pub estimate_minutes: Option<AgentRunEstimate>,
+    pub usage: Vec<AgentModelUsage>,
+}
+
+@derive(std.Json)
+priv struct AgentRunReport {
+    @std.Json(rename: "runId") run_id: str,
+    client: str,
+    sequence: i64,
+    state: str,
+    @std.Json(rename: "estimateMinutes") estimate_minutes: Option<AgentRunEstimate>,
+    usage: Vec<AgentModelUsage>,
+}
+
+@derive(Copy, std.Json)
+priv struct AgentRunReceipt { recorded: bool }
+
+@derive(sql.Row)
+priv struct CurrentAgentRun { client: str, sequence: i64, state: str, same_snapshot: bool }
+
+@derive(Copy)
+priv enum AgentRunWrite { Recorded, Repeated, ProjectMissing, CardMissing, Conflict }
+
+pub fn report_card_run_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
+    if req.body_bytes().len() > 32768 { return bad_request("The agent run report must be at most 32768 UTF-8 bytes") }
+    let .Some(report) = json_body<AgentRunReport>(req) else { return bad_request("The body must contain a valid agent run snapshot") }
+    if !valid_agent_run(report) { return bad_request("The agent run snapshot has invalid fields") }
+    match record_agent_run(project, id, report)? {
+        .Recorded => http.Response.json(200, AgentRunReceipt { recorded: true }),
+        .Repeated => http.Response.json(200, AgentRunReceipt { recorded: false })
+            .with_header("X-Nagare-Run-Replay", "1"),
+        .ProjectMissing => not_found("No such project"),
+        .CardMissing => not_found("No such active card"),
+        .Conflict => conflict("agent-run-conflict", "The agent run is finished or the snapshot conflicts with a previous report"),
+    }
+}
+
+priv fn valid_agent_run(report: AgentRunReport) -> bool {
+    if !valid_request_id(report.run_id) || report.sequence < 1 || report.sequence > 2_147_483_647 { return false }
+    if report.client != "claude_code" && report.client != "codex" && report.client != "other" { return false }
+    if report.state != "active" && report.state != "idle" && report.state != "finished" { return false }
+    match report.estimate_minutes {
+        .Some(estimate) => {
+            if estimate.min < 0 || estimate.min > estimate.max || estimate.max > 10_080 { return false }
+        },
+        .None => {},
+    }
+    if report.usage.len() > 32 { return false }
+    for i in 0..report.usage.len() {
+        let usage = report.usage[i]
+        match usage.model {
+            .Some(model) => {
+                let .Some(cleaned) = clean_single_line(model, 200) else { return false }
+                if cleaned != model { return false }
+            },
+            .None => {},
+        }
+        if !valid_agent_usage(usage) { return false }
+        for j in 0..i {
+            if report.usage[j].model == usage.model { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_agent_usage(usage: AgentModelUsage) -> bool {
+    let cache_read = usage.cached_input_tokens ?? 0
+    let cache_write = usage.cache_write_input_tokens ?? 0
+    let reasoning = usage.reasoning_output_tokens ?? 0
+    valid_token_count(usage.input_tokens) && valid_token_count(usage.output_tokens) &&
+        valid_token_count(cache_read) && valid_token_count(cache_write) && valid_token_count(reasoning) &&
+        cache_read + cache_write <= usage.input_tokens && reasoning <= usage.output_tokens
+}
+
+priv fn valid_token_count(value: i64) -> bool { value >= 0 && value <= 1_000_000_000_000 }
+
+priv fn record_agent_run(project: str, id: i64, report: AgentRunReport) -> AgentRunWrite needs { sql.Db } fails { sql.Error } {
+    let run_id = report.run_id.clone()
+    let client = report.client.clone()
+    let sequence = report.sequence
+    let state = report.state.clone()
+    let estimate_json = std.json.encode(report.estimate_minutes)
+    let usage_json = std.json.encode(report.usage)
+    sql.tx_write(|mut tx| -> AgentRunWrite {
+        let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
+        let .Some(pid) = project_id else { return .ProjectMissing }
+        let card: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM cards WHERE project_id = $pid AND id = $id AND archived_at IS NULL FOR UPDATE")?
+        if card is .None { return .CardMissing }
+        let current: Option<CurrentAgentRun> = tx.query_opt<CurrentAgentRun>(sql"SELECT client, sequence, state,
+            state = $state AND estimate_minutes = CAST($estimate_json AS jsonb) AND usage = CAST($usage_json AS jsonb) AS same_snapshot
+            FROM card_agent_runs WHERE card_id = $id AND run_id = $run_id")?
+        let .Some(existing) = current else {
+            let _ = tx.exec(sql"INSERT INTO card_agent_runs (card_id, run_id, client, sequence, state, estimate_minutes, usage)
+                VALUES ($id, $run_id, $client, $sequence, $state, CAST($estimate_json AS jsonb), CAST($usage_json AS jsonb))")?
+            return .Recorded
+        }
+        if existing.client != client { return .Conflict }
+        if existing.sequence == sequence && existing.same_snapshot { return .Repeated }
+        if existing.sequence >= sequence || existing.state == "finished" { return .Conflict }
+        let _ = tx.exec(sql"UPDATE card_agent_runs SET sequence = $sequence, state = $state,
+            estimate_minutes = CAST($estimate_json AS jsonb), usage = CAST($usage_json AS jsonb),
+            updated_at = GREATEST(updated_at, clock_timestamp()) WHERE card_id = $id AND run_id = $run_id")?
+        .Recorded
+    })?
+}
+
+/// Use server receipt times to rank live work, including release runs, and to age out silent clients.
+/// Each run retains one cumulative snapshot, so retries and heartbeats do not contribute additional usage.
+pub fn agent_run_columns() -> sql.Query {
+    sql"(SELECT json_build_object(
+        'client', run.client, 'state', run.state, 'estimateMinutes', run.estimate_minutes, 'usage', run.usage,
+        'startedAt', to_char(run.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+        'updatedAt', to_char(run.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+        'expiresAt', to_char((run.updated_at + interval '120 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+    )::text FROM card_agent_runs AS run WHERE run.card_id = c.id
+      ORDER BY (run.state = 'active' AND run.updated_at + interval '120 seconds' > statement_timestamp()) DESC,
+        run.updated_at DESC, run.run_id LIMIT 1) AS agent_run_json,
+    COALESCE((SELECT json_agg(json_build_object(
+        'model', totals.model, 'inputTokens', totals.input_tokens, 'outputTokens', totals.output_tokens,
+        'cachedInputTokens', totals.cached_input_tokens, 'cacheWriteInputTokens', totals.cache_write_input_tokens,
+        'reasoningOutputTokens', totals.reasoning_output_tokens
+    ) ORDER BY totals.model NULLS LAST) FROM (
+        SELECT token.model,
+            SUM(token.\"inputTokens\") AS input_tokens, SUM(token.\"outputTokens\") AS output_tokens,
+            SUM(token.\"cachedInputTokens\") AS cached_input_tokens,
+            SUM(token.\"cacheWriteInputTokens\") AS cache_write_input_tokens,
+            SUM(token.\"reasoningOutputTokens\") AS reasoning_output_tokens
+        FROM card_agent_runs AS run CROSS JOIN LATERAL jsonb_to_recordset(run.usage) AS token(
+            model text, \"inputTokens\" bigint, \"outputTokens\" bigint, \"cachedInputTokens\" bigint,
+            \"cacheWriteInputTokens\" bigint, \"reasoningOutputTokens\" bigint
+        ) WHERE run.card_id = c.id GROUP BY token.model
+    ) AS totals), '[]'::json)::text AS agent_usage_json"
+}
+
+priv fn snapshot_for_validation(usage: str, estimate: str) -> bool {
+    let report: AgentRunReport = try {
+        std.json.decode<AgentRunReport>("{\"runId\":\"test-run\",\"client\":\"codex\",\"sequence\":1,\"state\":\"active\",\"usage\":${usage},\"estimateMinutes\":${estimate}}")?
+    } catch { std.json.Bad { .. } => return false }
+    valid_agent_run(report)
+}
+
+test "agent estimation ranges and model attribution are validated" {
+    assert snapshot_for_validation("[{\"model\":null,\"inputTokens\":5,\"outputTokens\":2},{\"model\":\"known\",\"inputTokens\":4,\"outputTokens\":1}]", "{\"min\":0,\"max\":10}")
+    assert !snapshot_for_validation("[{\"model\":null,\"inputTokens\":5,\"outputTokens\":2},{\"model\":null,\"inputTokens\":4,\"outputTokens\":1}]", "null")
+    assert !snapshot_for_validation("[{\"model\":\"known\",\"inputTokens\":5,\"outputTokens\":2},{\"model\":\"known\",\"inputTokens\":4,\"outputTokens\":1}]", "null")
+    assert !snapshot_for_validation("[]", "{\"min\":10,\"max\":9}")
+    assert !snapshot_for_validation("[]", "{\"min\":0,\"max\":10081}")
+}
+
+test "agent usage bounds account for cache and reasoning as token subsets" {
+    assert snapshot_for_validation("[{\"model\":\"known\",\"inputTokens\":15,\"cachedInputTokens\":5,\"cacheWriteInputTokens\":10,\"outputTokens\":2,\"reasoningOutputTokens\":2}]", "null")
+    assert !snapshot_for_validation("[{\"model\":\"known\",\"inputTokens\":14,\"cachedInputTokens\":5,\"cacheWriteInputTokens\":10,\"outputTokens\":2}]", "null")
+    assert !snapshot_for_validation("[{\"model\":\"known\",\"inputTokens\":10,\"outputTokens\":2,\"reasoningOutputTokens\":3}]", "null")
+    assert !snapshot_for_validation("[{\"model\":\"known\",\"inputTokens\":1000000000001,\"outputTokens\":0}]", "null")
+    assert !snapshot_for_validation("[{\"model\":\"known\",\"inputTokens\":0,\"outputTokens\":-1}]", "null")
+}

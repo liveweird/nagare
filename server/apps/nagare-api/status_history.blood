@@ -1,0 +1,69 @@
+/// Read committed workflow visits without loading the rest of the board.
+namespace nagare_api
+
+@derive(sql.Row, std.Json)
+priv struct StatusVisit {
+    status: str,
+    @std.Json(rename: "startedAt") started_at: str,
+    @std.Json(rename: "endedAt") ended_at: Option<str>,
+}
+
+@derive(std.Json)
+priv struct StatusHistoryResponse { visits: Vec<StatusVisit> }
+
+pub fn status_history_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let project = req.param(0) ?? ""
+    if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
+    let .Some(id) = positive_decimal_id(req.param(1) ?? "") else { return bad_request("The card id is invalid") }
+    if !project_exists(project)? { return not_found("No such project") }
+    let visits = status_visits(project, id)?
+    if visits.len() == 0 { return not_found("No such card") }
+    http.Response.json(200, StatusHistoryResponse { visits })
+}
+
+priv fn status_visits(project: str, id: i64) -> Vec<StatusVisit> needs { sql.Db } fails { sql.Error } {
+    // Imports record their initial status. Split children have no creation
+    // event, so use the first move's source or the saved status.
+    // The final point recovers a current status changed by an older migration
+    // without an event. Consecutive duplicates are removed before calculating ends.
+    // Event IDs reflect the order under the project lock. Clamp each timestamp
+    // against earlier events because transactions can start before that lock.
+    sql"WITH card AS (
+        SELECT c.id, c.status::text AS status, c.created_at, c.status_since, c.archived_at
+        FROM cards c JOIN projects p ON p.id = c.project_id
+        WHERE p.slug = $project AND c.id = $id
+    ), recorded AS (
+        SELECT e.id, e.created_at,
+            CASE WHEN e.kind = 'created' THEN e.detail END AS initial_status,
+            CASE WHEN e.kind = 'moved' THEN split_part(e.detail, '->', 1) END AS from_status,
+            CASE WHEN e.kind = 'moved' THEN split_part(e.detail, '->', 2) END AS to_status
+        FROM card c JOIN card_events e ON e.card_id = c.id
+        WHERE e.kind IN ('created', 'moved')
+    ), points AS (
+        SELECT 0 AS phase, 0::bigint AS event_id, c.created_at AS started_at,
+            COALESCE(
+                (SELECT initial_status FROM recorded WHERE initial_status IS NOT NULL ORDER BY id LIMIT 1),
+                (SELECT from_status FROM recorded WHERE from_status <> to_status ORDER BY id LIMIT 1),
+                c.status
+            ) AS status
+        FROM card c
+        UNION ALL
+        SELECT 1, id, created_at, to_status FROM recorded WHERE from_status <> to_status
+        UNION ALL
+        SELECT 2, 0, c.status_since, c.status FROM card c
+        WHERE c.archived_at IS NULL OR c.status_since <= c.archived_at
+    ), ordered AS (
+        SELECT phase, event_id, status,
+            LAG(status) OVER (ORDER BY phase, event_id) AS previous_status,
+            MAX(started_at) OVER (ORDER BY phase, event_id) AS started_at
+        FROM points
+    ), visits AS (
+        SELECT phase, event_id, status, started_at,
+            LEAD(started_at) OVER (ORDER BY phase, event_id) AS next_at
+        FROM ordered WHERE status IS DISTINCT FROM previous_status
+    )
+    SELECT v.status,
+        to_char(LEAST(v.started_at, c.archived_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS started_at,
+        to_char(LEAST(v.next_at, c.archived_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS ended_at
+    FROM visits v CROSS JOIN card c ORDER BY v.phase, v.event_id".query_as<StatusVisit>()?
+}

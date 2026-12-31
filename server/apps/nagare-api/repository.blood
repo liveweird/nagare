@@ -4,6 +4,10 @@ namespace nagare_api
 
 priv const CARD_COLUMNS: str = "c.id, c.external_id, c.title, c.lane, c.description, c.tags::text AS tags_json, c.status, c.rank, c.version, (SELECT COUNT(*) FROM card_comments AS cc WHERE cc.card_id = c.id) AS comment_count, to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS archived_at, to_char(c.status_since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS status_since, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, a.question, a.blocking, a.requested_by, r.answer AS last_answer, (SELECT json_build_object('id', p.id::text, 'title', p.title, 'status', p.status, 'archived', p.archived_at IS NOT NULL, 'blocking', false)::text FROM card_parent AS cp JOIN cards AS p ON p.id = cp.parent_id WHERE cp.child_id = c.id) AS parent_json, COALESCE((SELECT json_agg(json_build_object('id', ch.id::text, 'title', ch.title, 'status', ch.status, 'archived', ch.archived_at IS NOT NULL, 'blocking', false) ORDER BY ch.id)::text FROM card_parent AS cp JOIN cards AS ch ON ch.id = cp.child_id WHERE cp.parent_id = c.id), '[]') AS children_json, COALESCE((SELECT json_agg(json_build_object('id', pre.id::text, 'title', pre.title, 'status', pre.status, 'archived', pre.archived_at IS NOT NULL, 'blocking', link.blocking) ORDER BY pre.id)::text FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id), '[]') AS prerequisites_json, COALESCE((SELECT json_agg(json_build_object('id', dep.id::text, 'title', dep.title, 'status', dep.status, 'archived', dep.archived_at IS NOT NULL, 'blocking', link.blocking) ORDER BY dep.id)::text FROM card_prerequisites AS link JOIN cards AS dep ON dep.id = link.card_id WHERE link.prerequisite_id = c.id), '[]') AS dependents_json, COALESCE((SELECT json_agg(json_build_object('id', item.id::text, 'text', item.text, 'checked', item.checked, 'depth', item.depth) ORDER BY item.id)::text FROM card_checklist AS item WHERE item.card_id = c.id), '[]') AS checklist_json"
 
+priv fn card_columns() -> sql.Query {
+    sql"${sql.frag(CARD_COLUMNS)}, ${agent_run_columns()}"
+}
+
 priv fn card_joins() -> sql.Query {
     sql"LEFT JOIN attention_requests AS a ON a.card_id = c.id AND a.resolved_at IS NULL LEFT JOIN LATERAL (SELECT answer FROM attention_requests WHERE card_id = c.id AND resolved_at IS NOT NULL ORDER BY resolved_at DESC, id DESC LIMIT 1) AS r ON TRUE"
 }
@@ -61,24 +65,24 @@ pub fn add_project(slug: str, name: str, _now: i64) -> AddProject needs { sql.Db
 pub fn board_cards(project: str) -> Option<Vec<CardRow>> needs { sql.Db } fails { sql.Error } {
     let exists: bool = sql"SELECT EXISTS (SELECT 1 FROM projects WHERE slug = $project)".scalar<bool>()?
     if !exists { return .None }
-    let columns = sql.frag(CARD_COLUMNS)
+    let columns = card_columns()
     .Some(sql"SELECT ${columns} FROM cards AS c ${card_joins()} JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.archived_at IS NULL ORDER BY c.status, c.rank, c.id".query_as<CardRow>()?)
 }
 
 pub fn archived_cards(project: str) -> Option<Vec<CardRow>> needs { sql.Db } fails { sql.Error } {
     let exists: bool = sql"SELECT EXISTS (SELECT 1 FROM projects WHERE slug = $project)".scalar<bool>()?
     if !exists { return .None }
-    let columns = sql.frag(CARD_COLUMNS)
+    let columns = card_columns()
     .Some(sql"SELECT ${columns} FROM cards AS c ${card_joins()} JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.archived_at IS NOT NULL ORDER BY c.archived_at DESC, c.id DESC".query_as<CardRow>()?)
 }
 
 pub fn project_card_row(project: str, id: i64) -> Option<CardRow> needs { sql.Db } fails { sql.Error } {
-    let columns = sql.frag(CARD_COLUMNS)
+    let columns = card_columns()
     sql"SELECT ${columns} FROM cards AS c ${card_joins()} JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.id = $id".query_opt<CardRow>()?
 }
 
 pub fn project_card_by_external_id(project: str, external_id: str) -> Option<CardRow> needs { sql.Db } fails { sql.Error } {
-    let columns = sql.frag(CARD_COLUMNS)
+    let columns = card_columns()
     sql"SELECT ${columns} FROM cards AS c ${card_joins()} JOIN projects AS p ON p.id = c.project_id WHERE p.slug = $project AND c.external_id = $external_id".query_opt<CardRow>()?
 }
 
@@ -120,7 +124,7 @@ pub fn change_relationship(project: str, id: i64, expected: i64, action: str, re
         let detail = "${action}:${related_id}"
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'relationship_changed', $by, $detail)")?
         if was_blocking { let _ = tx.exec(record_unblocked(id, by))? }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let card: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(card)
     })?
@@ -157,7 +161,7 @@ pub fn change_checklist(project: str, id: i64, expected: i64, action: str, item_
         let by = actor_name(actor)
         let detail = "${action}:${selected}"
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'checklist_changed', $by, $detail)")?
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let card: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(card)
     })?
@@ -261,7 +265,7 @@ pub fn add_card(project: str, title: str, lane: str, details: CardDetails, exter
         let .Some(id) = inserted else { return .ExternalIdTaken }
         let by = actor_name(actor)
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'created', $by, 'new')")?
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let added: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Added(added)
     })?
@@ -280,7 +284,7 @@ pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, ac
     sql.tx_write(|mut tx| -> DetailsChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
@@ -324,7 +328,7 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_sta
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
@@ -369,7 +373,7 @@ pub fn reorder_card(project: str, id: i64, expected: i64, before: Option<i64>, a
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
@@ -406,7 +410,7 @@ pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
         if id == source_id { return .SameCard }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let destination: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = destination else { return .CardMissing }
         let source_card: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $source_id AND c.archived_at IS NULL FOR UPDATE OF c")?
@@ -493,7 +497,7 @@ pub fn split_card(project: str, id: i64, expected: i64, remaining_description: O
     sql.tx_write(|mut tx| -> SplitCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
@@ -537,7 +541,7 @@ pub fn archive_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
     sql.tx_write(|mut tx| -> ArchiveChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
@@ -561,7 +565,7 @@ pub fn restore_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
     sql.tx_write(|mut tx| -> ArchiveChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
@@ -612,7 +616,7 @@ pub fn add_comment(project: str, id: i64, body: str, request_id: str, actor: Act
         let .Some(is_archived) = archived else { return .CardMissing }
         let author = actor_name(actor)
         let existing: Option<CommentRow> = tx.query_opt<CommentRow>(sql"SELECT id, body, author, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at FROM card_comments WHERE card_id = $id AND author = $author AND request_id = $request_id")?
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         match existing {
             .Some(comment) => {
                 if comment.body != body { return .RequestConflict }
@@ -645,7 +649,7 @@ pub fn request_attention(project: str, id: i64, question: str, blocking: bool, e
         let _ = tx.exec(sql"INSERT INTO attention_requests (card_id, question, blocking, requested_by) VALUES ($id, $question, $blocking, $by)")?
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id")?
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_requested', $by, $question)")?
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
     })?
@@ -662,7 +666,7 @@ pub fn resolve_attention(project: str, id: i64, answer: str, expected: i64, _now
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id")?
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_resolved', 'owner', $answer)")?
         if was_blocking { let _ = tx.exec(record_unblocked(id, "owner"))? }
-        let columns = sql.frag(CARD_COLUMNS)
+        let columns = card_columns()
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
     })?

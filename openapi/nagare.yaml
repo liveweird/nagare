@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.11.0
+  version: 0.12.0
   description: |
     Board and handoff operations shared by the browser and the MCP adapter.
     On the configured loopback origin, the gateway also accepts a browser session
@@ -529,6 +529,57 @@ paths:
       description: Reads one active or archived card in an accessible project.
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/status-history:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    get:
+      operationId: getCardStatusHistory
+      description: |
+        Reads one active or archived card’s status visits, oldest first, using
+        recorded status changes and the card’s current status. Reordering does
+        not create a visit. A restored card keeps its workflow status through
+        the archived period. Transitions from older migrations may be absent
+        when their timestamps were not recorded.
+      responses:
+        '200':
+          description: The chronological workflow visits for the card.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [visits]
+                properties:
+                  visits:
+                    type: array
+                    minItems: 1
+                    items: { $ref: '#/components/schemas/StatusVisit' }
+        default: { $ref: '#/components/responses/Problem' }
+  /api/v1/projects/{project}/cards/{id}/runs:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Card'
+    post:
+      operationId: reportCardRun
+      description: Records the latest cumulative snapshot for a run attached to an accessible, unarchived card. Retry the same snapshot with its original sequence. Advance the sequence for a new snapshot. A finished run accepts only a retry of its final snapshot. Reports are limited to 32 KiB and leave workflow state and versions intact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRunReport'
+      responses:
+        '200':
+          description: The snapshot was accepted. An identical retry returns recorded false.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorded]
+                properties:
+                  recorded: { type: boolean }
+        '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/details:
     parameters:
@@ -1319,6 +1370,16 @@ components:
       type: string
       description: The `releasing` status is displayed as Release on the board.
       enum: [new, accepted, ready, in_progress, on_hold, feedback, releasing, done]
+    StatusVisit:
+      type: object
+      required: [status, startedAt, endedAt]
+      properties:
+        status: { $ref: '#/components/schemas/Status' }
+        startedAt: { type: string, format: date-time }
+        endedAt:
+          description: The next visit’s start, the final archive time, or null for a current active visit.
+          type: [string, 'null']
+          format: date-time
     Attention:
       type: object
       required: [question, blocking, requestedBy]
@@ -1365,6 +1426,69 @@ components:
         text: { $ref: '#/components/schemas/ChecklistText' }
         checked: { type: boolean }
         depth: { type: integer, minimum: 0, maximum: 8 }
+    AgentRunEstimate:
+      type: [object, 'null']
+      description: Estimated minutes remaining at the time of the report. The minimum cannot exceed the maximum.
+      required: [min, max]
+      properties:
+        min: { type: integer, minimum: 0, maximum: 10080 }
+        max: { type: integer, minimum: 0, maximum: 10080 }
+    AgentTokenUsage:
+      type: object
+      required: [model, inputTokens, outputTokens]
+      properties:
+        model:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 200
+          description: Reported model identifier, or null if usage cannot be attributed to a model.
+        inputTokens: { type: integer, minimum: 0, description: Total input including reported cache reads and writes. }
+        outputTokens: { type: integer, minimum: 0, description: Total output including reported reasoning tokens. }
+        cachedInputTokens: { type: [integer, 'null'], minimum: 0 }
+        cacheWriteInputTokens: { type: [integer, 'null'], minimum: 0 }
+        reasoningOutputTokens: { type: [integer, 'null'], minimum: 0 }
+    AgentRunSnapshot:
+      type: object
+      required: [client, state, estimateMinutes, usage]
+      properties:
+        client: { enum: [claude_code, codex, other] }
+        state: { enum: [active, idle, finished] }
+        estimateMinutes: { $ref: '#/components/schemas/AgentRunEstimate' }
+        usage:
+          type: array
+          description: Cumulative measurements for this run with at most one entry per model. Empty when usage is unavailable.
+          maxItems: 32
+          items: { $ref: '#/components/schemas/AgentTokenUsage' }
+    AgentRunReport:
+      allOf:
+        - $ref: '#/components/schemas/AgentRunSnapshot'
+        - type: object
+          required: [runId, sequence]
+          properties:
+            runId: { type: string, pattern: '^[A-Za-z0-9._-]{1,80}$', description: Use a new random UUID for each card-bound run. }
+            sequence: { type: integer, minimum: 1, maximum: 2147483647 }
+            usage:
+              type: array
+              items:
+                type: object
+                properties:
+                  inputTokens: { type: integer, maximum: 1000000000000 }
+                  outputTokens: { type: integer, maximum: 1000000000000 }
+                  cachedInputTokens: { type: [integer, 'null'], maximum: 1000000000000 }
+                  cacheWriteInputTokens: { type: [integer, 'null'], maximum: 1000000000000 }
+                  reasoningOutputTokens: { type: [integer, 'null'], maximum: 1000000000000 }
+    AgentRun:
+      allOf:
+        - $ref: '#/components/schemas/AgentRunSnapshot'
+        - type: object
+          required: [startedAt, updatedAt, expiresAt]
+          properties:
+            startedAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+            expiresAt:
+              type: string
+              format: date-time
+              description: After this time an active or idle report is stale. Finished reports remain terminal.
     Card:
       type: object
       required: [id, title, lane, description, tags, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt, parent, children, prerequisites, dependents, checklist]
@@ -1419,6 +1543,13 @@ components:
           anyOf:
             - $ref: '#/components/schemas/Message'
             - type: 'null'
+        agentRun:
+          description: The selected recent agent run. A fresh active run takes precedence over other runs.
+          anyOf: [{ $ref: '#/components/schemas/AgentRun' }, { type: 'null' }]
+        agentUsage:
+          type: array
+          description: Recorded cumulative usage across the card's runs, grouped by model.
+          items: { $ref: '#/components/schemas/AgentTokenUsage' }
     Problem:
       type: object
       required: [title, status]

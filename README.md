@@ -122,11 +122,32 @@ Use `get_project_overview`, `search_cards`, `get_card`, and `list_activity` to b
 
 Use `update_card_relationships` to set a parent or manage blocking and advisory prerequisites, and `update_card_checklist` to manage individual items. The [project transfer workflow](docs/workflow.md#project-export-and-structured-import) covers `export_project` and `import_structured_cards`. For bulk import, run `preview_markdown_import` then pass the reviewed candidates and original Markdown to `import_markdown`.
 
+### Track an agent run
+
+The local Python 3 launcher attaches a new, non-interactive Claude Code or Codex run to one card. Load the project's `NAGARE_MCP_TOKEN` as above, then run the launcher from the repository where the agent should work. Pass the project slug and the card ID from the card link.
+
+```sh
+python3 /path/to/nagare/scripts/agent-run.py --project nagare --card 42 --estimate 10 20 claude 'Work on Nagare card 42'
+python3 /path/to/nagare/scripts/agent-run.py --project nagare --card 42 codex 'Work on Nagare card 42'
+```
+
+`--estimate` gives an optional initial range in minutes. Set `NAGARE_PORT` when you use a custom gateway port. The launcher passes through the agent's JSON Lines output and exit status. Claude Code reports per-model totals when its result provides them. Codex reports the turn's measured totals, displayed under **Unknown model**. Usage becomes available as the clients emit their summaries.
+
+Tracked cards show activity in In Progress and Release, with token totals in the card details. The launcher supports fresh runs. Interactive integrations can call `report_card_run` over MCP to send their own measured usage and activity snapshots. See [agent runs](docs/workflow.md#agent-runs).
+
 ### Watch project events
 
-Nagare supports [MCP Events](https://modelcontextprotocol.io/extensions/events/overview) through push and polling on the same local `/mcp` endpoint. Reconnect your client after upgrading. In an eligible [Claude Code session](https://code.claude.com/docs/en/mcp#subscribe-to-events-from-an-mcp-server) with version 2.1.345 or later, start with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude`. Try this request with your project slug.
+Nagare supports [MCP Events](https://modelcontextprotocol.io/extensions/events/overview) through push and polling on the same local `/mcp` endpoint. Reconnect your client after upgrading. In an eligible local, interactive [Claude Code session](https://code.claude.com/docs/en/mcp#subscribe-to-events-from-an-mcp-server) with version 2.1.345 or later, enable MCP Events and turn off Code Mode when launching.
 
-> Subscribe to Nagare’s `card.ready` event for project `aleph`. When a card becomes actionable, read it and tell me what’s ready. Wait for me to approve starting work.
+```sh
+CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 claude
+```
+
+Ask Claude to subscribe and approve the subscription prompt. Replace `aleph` with your project slug.
+
+> Subscribe to Nagare’s `card.ready` event for project `aleph` with actor `owner`. When a card becomes actionable, use `get_card` to check its current state and tell me what’s ready.
+
+Use `/tasks` to check that the MCP monitor is running or to stop it. A new subscription watches future changes. Check the Ready column for work that was already waiting. Exiting the session ends the monitor.
 
 Choose `board.changed` for all recorded activity. See [event topics, filters and replay](docs/workflow.md#agent-subscriptions). The client controls when subscriptions run and whether they can wake an agent. Nagare sends no outbound webhooks.
 
