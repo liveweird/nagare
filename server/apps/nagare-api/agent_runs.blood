@@ -10,6 +10,23 @@ pub struct AgentModelUsage {
     @std.Json(rename: "reasoningOutputTokens") pub reasoning_output_tokens: Option<i64>,
 }
 
+@derive(std.Json)
+pub struct AgentClientUsage {
+    pub client: str,
+    pub model: Option<str>,
+    @std.Json(rename: "inputTokens") pub input_tokens: i64,
+    @std.Json(rename: "outputTokens") pub output_tokens: i64,
+    @std.Json(rename: "cachedInputTokens") pub cached_input_tokens: Option<i64>,
+    @std.Json(rename: "cacheWriteInputTokens") pub cache_write_input_tokens: Option<i64>,
+    @std.Json(rename: "reasoningOutputTokens") pub reasoning_output_tokens: Option<i64>,
+}
+
+@derive(std.Json)
+pub struct AgentUsageTotals {
+    pub by_model: Vec<AgentModelUsage>,
+    pub by_client: Vec<AgentClientUsage>,
+}
+
 @derive(Copy, std.Json)
 pub struct AgentRunEstimate { pub min: i64, pub max: i64 }
 
@@ -140,21 +157,22 @@ pub fn agent_run_columns() -> sql.Query {
     )::text FROM card_agent_runs AS run WHERE run.card_id = c.id
       ORDER BY (run.state = 'active' AND run.updated_at + interval '120 seconds' > statement_timestamp()) DESC,
         run.updated_at DESC, run.run_id LIMIT 1) AS agent_run_json,
-    COALESCE((SELECT json_agg(json_build_object(
-        'model', totals.model, 'inputTokens', totals.input_tokens, 'outputTokens', totals.output_tokens,
-        'cachedInputTokens', totals.cached_input_tokens, 'cacheWriteInputTokens', totals.cache_write_input_tokens,
-        'reasoningOutputTokens', totals.reasoning_output_tokens
-    ) ORDER BY totals.model NULLS LAST) FROM (
-        SELECT token.model,
-            SUM(token.\"inputTokens\") AS input_tokens, SUM(token.\"outputTokens\") AS output_tokens,
-            SUM(token.\"cachedInputTokens\") AS cached_input_tokens,
-            SUM(token.\"cacheWriteInputTokens\") AS cache_write_input_tokens,
-            SUM(token.\"reasoningOutputTokens\") AS reasoning_output_tokens
+    (SELECT json_build_object(
+        'by_model', COALESCE(json_agg(totals.usage ORDER BY totals.model NULLS LAST)
+            FILTER (WHERE totals.is_model_total), '[]'::json),
+        'by_client', COALESCE(json_agg(totals.usage || jsonb_build_object('client', totals.client)
+            ORDER BY totals.client, totals.model NULLS LAST) FILTER (WHERE NOT totals.is_model_total), '[]'::json)
+    )::text FROM (
+        SELECT run.client, token.model, GROUPING(run.client) = 1 AS is_model_total, jsonb_build_object(
+            'model', token.model, 'inputTokens', SUM(token.\"inputTokens\"), 'outputTokens', SUM(token.\"outputTokens\"),
+            'cachedInputTokens', SUM(token.\"cachedInputTokens\"), 'cacheWriteInputTokens', SUM(token.\"cacheWriteInputTokens\"),
+            'reasoningOutputTokens', SUM(token.\"reasoningOutputTokens\")
+        ) AS usage
         FROM card_agent_runs AS run CROSS JOIN LATERAL jsonb_to_recordset(run.usage) AS token(
             model text, \"inputTokens\" bigint, \"outputTokens\" bigint, \"cachedInputTokens\" bigint,
             \"cacheWriteInputTokens\" bigint, \"reasoningOutputTokens\" bigint
-        ) WHERE run.card_id = c.id GROUP BY token.model
-    ) AS totals), '[]'::json)::text AS agent_usage_json"
+        ) WHERE run.card_id = c.id GROUP BY GROUPING SETS ((token.model), (run.client, token.model))
+    ) AS totals) AS agent_usage_totals_json"
 }
 
 priv fn snapshot_for_validation(usage: str, estimate: str) -> bool {

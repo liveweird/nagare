@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.16.0 (2026-12-31)
+
+### Added
+
+- **Recorded tokens** shows input, output, and overall usage for the task. Group the breakdown by model, agent client, or both, including for previously recorded runs.
+
+### Changed
+
+- **Move card** in the details header opens status and ordering controls on demand. Dragging a Feedback card to Ready still opens the move form so the owner can leave a note.
+- Merge, Split, and Archive are header icon buttons in both pane sizes. Each opens a confirmation, and Archive puts initial focus on Cancel.
+- Agents open attention requests. Owners can still comment, answer questions, and resolve older requests. The HTTP API returns 403 when an owner tries to create an attention request.
+
+### Upgrading from 0.15.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in again. This release adds no database migration.
+
 ## 0.15.0 (2026-12-31)
 
 ### Added

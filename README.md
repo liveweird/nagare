@@ -26,7 +26,7 @@ Use **Import / export** on a project board to preview a Markdown backlog, import
 
 Bookmark the browser address when a board or card is open, or choose **Copy link** in a card’s details. Card links use the card ID, so the same link opens the card after a move or archive. Sign in to Nagare to open a saved link.
 
-Open **Project tools** beside the board title to see an overview, search cards, read recent changes, or reorder, merge, and split lanes. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent or subtask. Drag a card to another column or use **Move card** in its details to change status. **Move card** also supports reordering, and **Card workflows** supports merging and splitting cards.
+Open **Search** on the board to find cards. Use **Project tools** for the project overview, recent changes, and lane controls. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent, or subtask. Drag cards to move or reorder them, or use **Move card** in the details header. The header icons open confirmations for merging, splitting, and archiving cards.
 
 Agents put finished work in **Feedback**. As the owner, return it to **Ready** with a note for the agent, move it to **Release** to approve the project’s release procedure, or move it straight to **Done** if a release is unnecessary. To abandon a card in Feedback, use **Archive card**.
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -14,7 +14,7 @@ import { CardWorkflows } from "./CardWorkflows";
 import { CardDependencies } from "./CardDependencies";
 import { CardStatusHistory } from "./CardStatusHistory";
 import { ConnectionStatus } from "./ConnectionStatus";
-import { ArchiveIcon, AttentionIcon, ChevronIcon, CommentIcon, CopyLinkIcon, EditIcon, FocusIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, SaveIcon, UserIcon } from "./icons";
+import { AttentionIcon, ChevronIcon, CommentIcon, CopyLinkIcon, EditIcon, FocusIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, SaveIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
 import { ProjectAgentTokens } from "./ProjectAgentTokens";
 import { ProjectTools } from "./ProjectTools";
@@ -23,6 +23,7 @@ import { StructuredImporter } from "./StructuredImporter";
 import { TaskDetailsFrame } from "./TaskDetailsFrame";
 import { compactAge } from "./time";
 import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type ImportCandidate, type ImportPreview, type ImportSkip, type Project, type Status } from "./types";
+import "./card-move.css";
 
 type View = { type: "needs" } | { type: "board"; project: string; lane?: string } | { type: "archive"; project: string } | { type: "changelog" };
 
@@ -92,6 +93,7 @@ export function mergeLocalCard(board: Board, card: Card): Board {
     ...mergeCommentMetadata(winner, current, card),
     agentRun: current.agentRun ?? card.agentRun,
     agentUsage: current.agentRun ? current.agentUsage : card.agentUsage,
+    agentUsageByClient: current.agentRun ? current.agentUsageByClient : card.agentUsageByClient,
   };
   return { ...board, cards: board.cards.map((candidate) => candidate.id === card.id ? merged : candidate) };
 }
@@ -106,7 +108,12 @@ export function reconcileBoard(current: Board, incoming: Board, preserveLocal: b
     const local = localCards.get(card.id);
     if (!local) return [card.id, { ...card, commentCount: cardCommentCount(card) }] as const;
     const winner = preserveLocal && local.version > card.version ? local : card;
-    return [card.id, { ...mergeCommentMetadata(winner, local, card), agentRun: card.agentRun, agentUsage: card.agentUsage }] as const;
+    return [card.id, {
+      ...mergeCommentMetadata(winner, local, card),
+      agentRun: card.agentRun,
+      agentUsage: card.agentUsage,
+      agentUsageByClient: card.agentUsageByClient,
+    }] as const;
   }));
   if (!preserveLocal) return { cards: Array.from(cards.values()), ...(incoming.lanes ? { lanes: incoming.lanes } : {}) };
   for (const card of current.cards) {
@@ -1259,12 +1266,12 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
   const descriptionId = useId();
   const tagsId = useId();
   const commentId = useId();
+  const moveId = useId();
   const [linkNotice, setLinkNotice] = useState("");
+  const [showMove, setShowMove] = useState(false);
   const [status, setStatus] = useState<Status>(card.status);
   const [beforeCardId, setBeforeCardId] = useState("");
   const [moveFeedback, setMoveFeedback] = useState("");
-  const [question, setQuestion] = useState("");
-  const [blocking, setBlocking] = useState(false);
   const [answer, setAnswer] = useState("");
   const [editingDetails, setEditingDetails] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
@@ -1284,6 +1291,9 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
   const [commentBusy, setCommentBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const moveTrigger = useRef<HTMLButtonElement>(null);
+  const moveStatusField = useRef<HTMLSelectElement>(null);
+  const focusMoveStatus = useRef(false);
   const moveFeedbackField = useRef<HTMLTextAreaElement>(null);
   const detailsCancel = useRef<HTMLButtonElement>(null);
   const commentsMounted = useRef(true);
@@ -1310,15 +1320,22 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
   useEffect(() => {
     if (!busy && document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
   }, [busy]);
-  useEffect(() => {
-    if (!feedbackMoveRequested) return;
-    if (card.status === "feedback") {
+  useLayoutEffect(() => {
+    if (feedbackMoveRequested && card.status === "feedback") {
+      focusMoveStatus.current = false;
       setBeforeCardId("");
-      if (status !== "ready") { setStatus("ready"); return; }
+      if (!showMove || status !== "ready") {
+        setShowMove(true);
+        setStatus("ready");
+        return;
+      }
       moveFeedbackField.current?.focus();
+    } else if (showMove && focusMoveStatus.current) {
+      focusMoveStatus.current = false;
+      moveStatusField.current?.focus();
     }
-    onFeedbackMovePrepared?.();
-  }, [feedbackMoveRequested, card.status, status, onFeedbackMovePrepared]);
+    if (feedbackMoveRequested) onFeedbackMovePrepared?.();
+  }, [feedbackMoveRequested, card.status, showMove, status, onFeedbackMovePrepared]);
   latestCommentCount.current = cardCommentCount(card);
   const loadComments = useCallback(async (before: string | null) => {
     if (!commentsMounted.current) return;
@@ -1467,8 +1484,39 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
   const targetCards = board.cards.filter((candidate) => candidate.status === status && candidate.id !== card.id).sort((a, b) => a.rank - b.rank);
   const returningForChanges = card.status === "feedback" && status === "ready";
   const hasFeedbackDraft = card.status === "feedback" && moveFeedback.trim() !== "";
-  const archiveBlockedByDraft = editingDetails || commentBusy || commentDraft.trim() !== "" || question.trim() !== ""
+  const archiveBlockedByDraft = editingDetails || commentBusy || commentDraft.trim() !== ""
     || hasFeedbackDraft || status !== card.status || beforeCardId !== "";
+  const closeMove = () => {
+    setShowMove(false);
+    moveTrigger.current?.focus({ preventScroll: true });
+  };
+  const handleMoveEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !showMove) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!busy) closeMove();
+  };
+  const cancelMove = () => {
+    if (busy) return;
+    setStatus(card.status);
+    setBeforeCardId("");
+    setMoveFeedback("");
+    closeMove();
+  };
+  const applyMove = (event: FormEvent) => {
+    event.preventDefault();
+    const feedback = returningForChanges ? moveFeedback.trim() : "";
+    if (Array.from(feedback).length > 4_000) {
+      setActionError("Feedback can contain up to 4000 characters.");
+      return;
+    }
+    void run(() => api.moveCard(project, card, status, beforeCardId || undefined, feedback)).then((moved) => {
+      if (!moved) return;
+      setBeforeCardId("");
+      if (returningForChanges) setMoveFeedback("");
+      closeMove();
+    });
+  };
   const copyCardLink = async () => {
     try {
       await navigator.clipboard.writeText(new URL(cardHref(project, card.id), window.location.origin).href);
@@ -1503,10 +1551,48 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
               : <button type="button" className="action-with-icon" aria-pressed={card.focused === true} aria-disabled={busy} onClick={toggleFocus}>
                 <FocusIcon filled={card.focused} /> Focus
               </button>}
+            {!archived && <button ref={moveTrigger} type="button" className="action-with-icon card-move-trigger" aria-label="Move card"
+              title="Move card" aria-expanded={showMove} aria-controls={showMove ? moveId : undefined} aria-disabled={busy}
+              onKeyDown={handleMoveEscape} onClick={() => {
+                if (busy) return;
+                if (showMove) closeMove();
+                else {
+                  focusMoveStatus.current = true;
+                  setShowMove(true);
+                }
+              }}><MoveIcon /></button>}
+            {!archived && <CardWorkflows api={api} project={project} card={card} board={board} onUpdated={onUpdated}
+              onBoardChanged={onBoardChanged ?? (() => undefined)} onError={reportActionError} ownerBusy={busy}
+              archiveDisabledReason={archiveBlockedByDraft ? "Finish editing or clear your draft before archiving." : undefined}
+              onArchive={onArchived ? async (expectedVersion) => Boolean(await run(
+                () => api.archiveCard(project, { ...card, version: expectedVersion }),
+                (error) => { throw error; },
+                onArchived,
+              )) : undefined} />}
             <span role="status">{linkNotice}</span>
           </div>
         </div>
       }>
+      {!archived && showMove && <section id={moveId} className="details-section card-move-panel" onKeyDown={handleMoveEscape}>
+        {card.status === "feedback" && <p className="field-note">Move to Ready for changes, Release to approve shipping, or Done if the work needs no release.</p>}
+        {card.status === "releasing" && <p className="field-note">Move to Done after all required release steps succeed.</p>}
+        <form aria-label="Move card" onSubmit={applyMove}>
+          <label>Status<select ref={moveStatusField} value={status} disabled={busy}
+            onChange={(event) => { setStatus(event.currentTarget.value as Status); setBeforeCardId(""); }}>
+            {STATUSES.map((item) => <option value={item} key={item}>{STATUS_LABEL[item]}</option>)}
+          </select></label>
+          <label>Place before<select value={beforeCardId} disabled={busy} onChange={(event) => setBeforeCardId(event.currentTarget.value)}>
+            <option value="">End of column</option>
+            {targetCards.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.title}</option>)}
+          </select></label>
+          {returningForChanges && <label className="move-feedback">Feedback (optional)<textarea ref={moveFeedbackField} value={moveFeedback} rows={3}
+            maxLength={8_000} readOnly={busy} onChange={(event) => setMoveFeedback(event.currentTarget.value)} /></label>}
+          <div className="form-actions card-move-actions">
+            <button type="submit" className="primary-button action-with-icon" aria-disabled={busy}><MoveIcon /> Apply move</button>
+            <button type="button" aria-disabled={busy} onClick={cancelMove}>Cancel move</button>
+          </div>
+        </form>
+      </section>}
       {card.attention && (
         <section className={card.attention.blocking ? "attention-panel blocking" : "attention-panel"}>
           <strong><AttentionIcon />{card.attention.blocking ? "Blocking question" : "Attention requested"}</strong>
@@ -1553,34 +1639,6 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
         )}
       </section>
       <AgentActivityDetails card={card} />
-      {!archived && <section className="details-section position-section">
-        <h3 id={laneId + "-heading"}><MoveIcon />Position</h3>
-        {card.status === "feedback" && <p className="field-note">Review the work and move it to Ready for changes, Release to approve shipping, or Done if it needs no release.</p>}
-        {card.status === "releasing" && <p className="field-note">Release is approved. Move to Done after all required release steps succeed.</p>}
-        <form aria-labelledby={laneId + "-heading"} onSubmit={(event) => {
-          event.preventDefault();
-          const feedback = returningForChanges ? moveFeedback.trim() : "";
-          if (Array.from(feedback).length > 4_000) {
-            setActionError("Feedback can contain up to 4000 characters.");
-            return;
-          }
-          void run(() => api.moveCard(project, card, status, beforeCardId || undefined, feedback)).then((moved) => {
-            if (!moved) return;
-            setBeforeCardId((current) => current === beforeCardId ? "" : current);
-            if (returningForChanges) setMoveFeedback((current) => current === moveFeedback ? "" : current);
-          });
-        }}>
-          <label>Status<select value={status} onChange={(event) => { setStatus(event.currentTarget.value as Status); setBeforeCardId(""); }}>{STATUSES.map((item) => <option value={item} key={item}>{STATUS_LABEL[item]}</option>)}</select></label>
-          <label>Place before<select value={beforeCardId} onChange={(event) => setBeforeCardId(event.currentTarget.value)}><option value="">End of column</option>{targetCards.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.title}</option>)}</select></label>
-          {returningForChanges && <label className="move-feedback">Feedback (optional)<textarea ref={moveFeedbackField} value={moveFeedback} rows={3} maxLength={8_000}
-            onChange={(event) => setMoveFeedback(event.currentTarget.value)} onKeyDown={(event) => {
-              if (event.key !== "Escape" || !moveFeedback) return;
-              event.preventDefault();
-              event.stopPropagation();
-            }} /></label>}
-          <button className="action-with-icon" aria-disabled={busy}><MoveIcon /> Move card</button>
-        </form>
-      </section>}
       <CardDependencies api={api} project={project} card={card} board={board} archived={archived} onOpen={onOpenCard} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} />
       <CardStatusHistory api={api} project={project} card={card} />
       <section className="details-section comments-section" aria-labelledby={`${commentId}-heading`}>
@@ -1619,34 +1677,12 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
           <button className="primary-button action-with-icon" aria-disabled={commentBusy}><CommentIcon /> Add comment</button>
         </form>}
       </section>
-      {!archived && !card.attention && (
-        <section className="details-section">
-          <h3><QuestionIcon />Request attention</h3>
-          <form onSubmit={(event) => { event.preventDefault(); void run(() => api.requestAttention(project, card, question.trim(), blocking)).then((succeeded) => { if (succeeded) setQuestion(""); }); }}>
-            <label>Question or issue<textarea value={question} onChange={(event) => setQuestion(event.currentTarget.value)} rows={3} required /></label>
-            <label className="checkbox-label"><input type="checkbox" checked={blocking} onChange={(event) => setBlocking(event.currentTarget.checked)} /> Work cannot continue</label>
-            <button aria-disabled={busy}>Request attention</button>
-          </form>
-        </section>
-      )}
-      {!archived && <CardWorkflows api={api} project={project} card={card} board={board} onUpdated={onUpdated} onBoardChanged={onBoardChanged ?? (() => undefined)} onError={reportActionError} />}
-      {archived ? (
+      {archived && (
         <section className="details-section archive-actions">
           <h3>Archived card</h3>
           <button className="primary-button" aria-disabled={busy} onClick={() => { if (onRestored) void run(() => api.restoreCard(project, card), reportActionError, onRestored); }}>Restore card</button>
         </section>
-      ) : !card.attention ? (
-        <section className="details-section archive-actions">
-          <h3>Archive</h3>
-          {card.status === "feedback" && <p className="empty-copy">Archive this card to drop the work and keep its history.</p>}
-          {archiveBlockedByDraft && <p className="empty-copy">{hasFeedbackDraft && !returningForChanges
-            ? "Select Ready to clear your feedback draft before archiving."
-            : "Finish editing or clear your draft before archiving."}</p>}
-          <button className="action-with-icon" aria-disabled={busy || archiveBlockedByDraft} onClick={() => {
-            if (onArchived && !archiveBlockedByDraft) void run(() => api.archiveCard(project, card), reportActionError, onArchived);
-          }}><ArchiveIcon /> Archive card</button>
-        </section>
-      ) : null}
+      )}
       <footer className="card-metadata"><span>Card {card.id}</span>{card.externalId && <span>External ID: {card.externalId} <button type="button" aria-label="Copy external ID" onClick={() => { if (card.externalId) void navigator.clipboard.writeText(card.externalId).catch(reportActionError); }}>Copy</button></span>}<span>Version {card.version}</span>{archived && <span>Archived</span>}</footer>
     </TaskDetailsFrame>
   );
@@ -1656,6 +1692,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.16.0</span><h2>Compact task actions and token breakdowns</h2><p>Use the header icons to move, merge, split, or archive cards. Recorded tokens shows separate input and output totals grouped by model or agent client.</p></article>
       <article><span>0.15.0</span><h2>Search by several tags</h2><p>Open Search and select tags on the board. A task matches when it has every selected tag.</p></article>
       <article><span>0.14.0</span><h2>Board search, Focus, and lane controls</h2><p>Search directly on the board, mark favourites with Focus, and manage lanes in a vertical list with drag handles and checkbox-based merge and split.</p></article>
       <article><span>0.13.0</span><h2>Full-screen task details</h2><p>Expand a task to fill the browser window. Restore the side pane to return to the board without losing your edits.</p></article>

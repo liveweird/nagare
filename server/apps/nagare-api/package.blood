@@ -1,6 +1,6 @@
 Package {
     name: "nagare-api"
-    version: "0.15.0"
+    version: "0.16.0"
     entry: "nagare_api.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

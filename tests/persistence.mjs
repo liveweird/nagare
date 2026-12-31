@@ -23,9 +23,15 @@ assert.deepEqual(related?.checklist.map(({ text, checked }) => ({ text, checked 
 ]);
 const tracked = cards.find((card) => card.title === "Track agent usage across runs");
 assert.equal(tracked?.agentRun?.state, "finished");
-assert.deepEqual(tracked.agentUsage.map(({ model, inputTokens }) => ({ model, inputTokens })), [
-    { model: "claude-example", inputTokens: 152 },
-    { model: null, inputTokens: 75 },
+assert.deepEqual(tracked.agentUsage.map(({ model, inputTokens, outputTokens }) => ({ model, inputTokens, outputTokens })), [
+    { model: "claude-example", inputTokens: 177, outputTokens: 40 },
+    { model: null, inputTokens: 83, outputTokens: 14 },
+]);
+assert.deepEqual(tracked.agentUsageByClient.map(({ client, model, inputTokens, outputTokens }) => ({ client, model, inputTokens, outputTokens })), [
+    { client: "claude_code", model: "claude-example", inputTokens: 152, outputTokens: 33 },
+    { client: "codex", model: "claude-example", inputTokens: 25, outputTokens: 7 },
+    { client: "codex", model: null, inputTokens: 75, outputTokens: 11 },
+    { client: "other", model: null, inputTokens: 8, outputTokens: 3 },
 ]);
 const comments = await fetch(`http://127.0.0.1:8080/api/v1/projects/${project}/cards/${discussion.id}/comments`, {
     headers: { Authorization: "Bearer " + process.env.NAGARE_OWNER_TOKEN },

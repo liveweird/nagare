@@ -87,6 +87,7 @@ pub struct CardResponse {
     pub checklist: Vec<ChecklistItem>,
     @std.Json(rename: "agentRun") pub agent_run: Option<AgentRunResponse>,
     @std.Json(rename: "agentUsage") pub agent_usage: Vec<AgentModelUsage>,
+    @std.Json(rename: "agentUsageByClient") pub agent_usage_by_client: Vec<AgentClientUsage>,
 }
 
 @derive(std.Json)
@@ -150,7 +151,7 @@ pub struct CardRow {
     pub checklist_json: str,
     pub focused: bool,
     pub agent_run_json: Option<str>,
-    pub agent_usage_json: str,
+    pub agent_usage_totals_json: str,
 }
 
 @derive(sql.Row)
@@ -190,7 +191,7 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
         .Some(value) => try { .Some(std.json.decode<AgentRunResponse>(value)?) } catch { std.json.Bad { .. } => return .None },
         .None => .None,
     }
-    let agent_usage: Vec<AgentModelUsage> = try { std.json.decode<Vec<AgentModelUsage>>(row.agent_usage_json)? } catch { std.json.Bad { .. } => return .None }
+    let usage: AgentUsageTotals = try { std.json.decode<AgentUsageTotals>(row.agent_usage_totals_json)? } catch { std.json.Bad { .. } => return .None }
     let attention: Option<AttentionResponse> = match row.question {
         .Some(question) => .Some(AttentionResponse {
             question: question.clone(), blocking: row.blocking ?? false,
@@ -205,7 +206,8 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
         rank: row.rank, version: row.version, comment_count: row.comment_count, archived_at: row.archived_at.clone(),
         status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
         last_answer: row.last_answer.clone(),
-        parent, children, prerequisites, dependents, checklist, agent_run, agent_usage,
+        parent, children, prerequisites, dependents, checklist, agent_run,
+        agent_usage: usage.by_model, agent_usage_by_client: usage.by_client,
     })
 }
 

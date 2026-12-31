@@ -633,13 +633,14 @@ priv fn split_json(rows: SplitRows) -> http.Response {
 }
 
 pub fn request_attention_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if principal.actor != .Agent { return forbidden("Only agents can request attention") }
     let project = req.param(0) ?? ""
     if !may_access(principal, project) { return forbidden("The agent token is scoped to another project") }
     let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
     let .Some(body) = json_body<AttentionRequest>(req) else { return bad_request("The body must contain question, blocking and expectedVersion") }
     let .Some(question) = clean_message(body.question, 4000) else { return bad_request("The question must contain 1 to 4000 characters") }
     if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
-    attention_response(request_attention(project, id, question, body.blocking, body.expected_version, principal.actor, now_ms())?)
+    attention_response(request_attention(project, id, question, body.blocking, body.expected_version, now_ms())?)
 }
 
 pub fn resolve_attention_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {

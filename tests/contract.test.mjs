@@ -137,13 +137,30 @@ test("project scope, rank, simultaneous claims, and owner handoff", async () => 
     const running = await claims.find((response) => response.ok).json();
     await claims.find((response) => !response.ok).arrayBuffer();
 
-    const questioned = await call("POST", cardPath + "/attention", {
-        token: agent,
-        params: cardParams,
-        body: { question: "Include the migration in this release?", blocking: true, expectedVersion: running.version },
+    const attentionPath = cardPath + "/attention";
+    const request = { question: "Include the migration in this release?", blocking: true, expectedVersion: running.version };
+    const ownerDenied = await call("POST", attentionPath, {
+        token: owner, status: 403, params: cardParams, body: request,
+    });
+    assert.match(ownerDenied.detail, /Only agents can request attention/);
+    await call("POST", attentionPath, {
+        token: agent, status: 403, params: { ...cardParams, project: other.slug }, body: request,
+    });
+    const afterDenial = await call("GET", cardPath, { token: owner, params: cardParams });
+    assert.equal(afterDenial.attention, null);
+    assert.equal(afterDenial.version, running.version);
+    const staleRequest = await call("POST", attentionPath, {
+        token: agent, status: 409, params: cardParams, body: { ...request, expectedVersion: running.version - 1 },
+    });
+    assert.equal(staleRequest.type, "urn:nagare:problem:stale-card");
+
+    const questioned = await call("POST", attentionPath, {
+        token: agent, params: cardParams, body: request,
     });
     assert.equal(questioned.status, "in_progress");
-    assert.equal(questioned.attention.requestedBy, "agent");
+    assert.deepEqual(questioned.attention, { question: request.question, blocking: true, requestedBy: "agent" });
+    assert.equal(questioned.version, running.version + 1);
+    assert.equal(questioned.rank, running.rank);
     assert.equal(questioned.statusSince, running.statusSince);
 
     const answer = { answer: "Include the migration.", expectedVersion: questioned.version };
@@ -658,6 +675,7 @@ test("card run snapshots share the HTTP, MCP and live board views", async (t) =>
     const newCard = await call("POST", projectPath + "/cards", {
         token: owner, status: 201, params: { project }, body: { title: "Track agent usage across runs" },
     });
+    assert.deepEqual(newCard.agentUsageByClient, []);
     const params = { project, id: newCard.id };
     const card = await call("POST", cardPath + "/move", {
         token: owner, params, body: { status: "in_progress", expectedVersion: newCard.version },
@@ -699,22 +717,32 @@ test("card run snapshots share the HTTP, MCP and live board views", async (t) =>
 
     await report({
         ...snapshot, runId: "contract-codex-run", client: "codex", state: "finished", estimateMinutes: null,
-        usage: [{ model: null, inputTokens: 75, outputTokens: 11, reasoningOutputTokens: 4 }],
+        usage: [
+            { model: "claude-example", inputTokens: 25, outputTokens: 7, reasoningOutputTokens: 2 },
+            { model: null, inputTokens: 75, outputTokens: 11, reasoningOutputTokens: 4 },
+        ],
     });
     await report({
         ...snapshot, runId: "contract-earlier-claude-run", state: "finished", estimateMinutes: null,
         usage: [{ model: "claude-example", inputTokens: 20, outputTokens: 4 }],
     });
-    assert.equal((await readCard()).agentRun.client, "claude_code");
+    await report({
+        ...snapshot, runId: "contract-other-run", client: "other", state: "finished", estimateMinutes: null,
+        usage: [{ model: null, inputTokens: 8, outputTokens: 3, cacheWriteInputTokens: 5 }],
+    });
+    const beforeHeartbeat = await readCard();
+    assert.equal(beforeHeartbeat.agentRun.client, "claude_code");
     await report({ ...snapshot, sequence: 2, state: "idle" });
-    assert.equal((await readCard()).agentRun.state, "idle");
+    const afterHeartbeat = await readCard();
+    assert.equal(afterHeartbeat.agentRun.state, "idle");
+    assert.deepEqual(afterHeartbeat.agentUsageByClient, beforeHeartbeat.agentUsageByClient);
     await report(snapshot, 409);
     const feedback = await call("POST", cardPath + "/move", {
         token: agent, params, body: { status: "feedback", expectedVersion: card.version },
     });
     const finished = {
         ...snapshot, sequence: 3, state: "finished", estimateMinutes: null,
-        usage: [{ model: "claude-example", inputTokens: 132, outputTokens: 29, cachedInputTokens: 105 }],
+        usage: [{ model: "claude-example", inputTokens: 132, outputTokens: 29, cachedInputTokens: 105, cacheWriteInputTokens: 20 }],
     };
     assert.deepEqual(await report(finished), { recorded: true });
     assert.deepEqual(await report(finished), { recorded: false });
@@ -722,15 +750,24 @@ test("card run snapshots share the HTTP, MCP and live board views", async (t) =>
     const completed = await readCard();
     assert.equal(completed.version, feedback.version);
     assert.equal(completed.agentRun.state, "finished");
-    assert.deepEqual(completed.agentUsage.map(({ model, inputTokens, outputTokens }) => ({ model, inputTokens, outputTokens })), [
-        { model: "claude-example", inputTokens: 152, outputTokens: 33 },
-        { model: null, inputTokens: 75, outputTokens: 11 },
+    assert.deepEqual(completed.agentUsage, [
+        { model: "claude-example", inputTokens: 177, outputTokens: 40, cachedInputTokens: 105, cacheWriteInputTokens: 20, reasoningOutputTokens: 2 },
+        { model: null, inputTokens: 83, outputTokens: 14, cachedInputTokens: null, cacheWriteInputTokens: 5, reasoningOutputTokens: 4 },
+    ]);
+    assert.deepEqual(completed.agentUsageByClient, [
+        { client: "claude_code", model: "claude-example", inputTokens: 152, outputTokens: 33, cachedInputTokens: 105, cacheWriteInputTokens: 20, reasoningOutputTokens: null },
+        { client: "codex", model: "claude-example", inputTokens: 25, outputTokens: 7, cachedInputTokens: null, cacheWriteInputTokens: null, reasoningOutputTokens: 2 },
+        { client: "codex", model: null, inputTokens: 75, outputTokens: 11, cachedInputTokens: null, cacheWriteInputTokens: null, reasoningOutputTokens: 4 },
+        { client: "other", model: null, inputTokens: 8, outputTokens: 3, cachedInputTokens: null, cacheWriteInputTokens: 5, reasoningOutputTokens: null },
     ]);
     const mcpCard = await tool(3, "get_card", { project, cardId: card.id });
     assert.notEqual(mcpCard.isError, true, JSON.stringify(mcpCard));
     assert.deepEqual(mcpCard.structuredContent.agentUsage, completed.agentUsage);
+    assert.deepEqual(mcpCard.structuredContent.agentUsageByClient, completed.agentUsageByClient);
     const board = await call("GET", projectPath + "/board", { token: owner, params: { project } });
-    assert.deepEqual(board.cards.find(({ id }) => id === card.id).agentUsage, completed.agentUsage);
+    const boardCard = board.cards.find(({ id }) => id === card.id);
+    assert.deepEqual(boardCard.agentUsage, completed.agentUsage);
+    assert.deepEqual(boardCard.agentUsageByClient, completed.agentUsageByClient);
 });
 
 test("MCP writes notify the browser stream and use the same board API", async (t) => {
@@ -1392,12 +1429,12 @@ test("MCP Events discover, poll and resume actionable transitions in project ord
     const { cardIds: [first, second, task, independent] } = await call("POST", projectPath + "/imports/structured", {
         token: owner, params: scope, status: 201, body: { requestId: "event-import", cards },
     });
-    const write = (id, path, expectedVersion, body) => call("POST", cardPath + path, {
-        token: owner, params: { ...scope, id }, body: { expectedVersion, ...body },
+    const write = (id, path, expectedVersion, body, actor = owner) => call("POST", cardPath + path, {
+        token: actor, params: { ...scope, id }, body: { expectedVersion, ...body },
     });
     const ready = () => poll("card.ready", cursors["card.ready"]);
     assert.deepEqual((await ready()).events.map(e => e.data.cardId), [independent]);
-    await write(task, "/attention", 1, { question: "Private question", blocking: true });
+    await write(task, "/attention", 1, { question: "Private question", blocking: true }, token);
     await write(first, "/move", 1, { status: "done" });
     await write(task, "/attention/resolve", 2, { answer: "Private answer" });
     assert.deepEqual((await poll("card.unblocked", cursors["card.unblocked"])).events, []);
@@ -1420,7 +1457,7 @@ test("MCP Events discover, poll and resume actionable transitions in project ord
 
     const watch = { cardId: independent, actor: "owner" };
     const baseline = await poll("card.ready", undefined, {}, watch);
-    await write(independent, "/attention", 1, { question: "Optional feedback?", blocking: false });
+    await write(independent, "/attention", 1, { question: "Optional feedback?", blocking: false }, token);
     await write(independent, "/attention/resolve", 2, { answer: "Looks fine" });
     assert.deepEqual((await poll("card.ready", baseline.cursor, {}, watch)).events, []);
     const link = { action: "add_prerequisite", relatedCardId: task };

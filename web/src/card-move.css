@@ -1,0 +1,38 @@
+.card-details .card-move-trigger {
+  min-inline-size: var(--target-size);
+  padding-inline: 7px;
+}
+
+.card-move-trigger[aria-expanded="true"] {
+  border-color: var(--brand-6);
+  color: var(--brand-8);
+  background: var(--brand-1);
+}
+
+.card-details .card-move-panel {
+  margin-block-start: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-subtle);
+}
+
+.card-move-panel form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+
+@container details (inline-size < 290px) {
+  .card-move-panel form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.card-move-panel .field-note {
+  margin-block-end: 8px;
+}
+
+.card-move-panel .move-feedback,
+.card-move-actions {
+  grid-column: 1 / -1;
+}

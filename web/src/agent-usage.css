@@ -1,0 +1,33 @@
+.agent-usage .agent-usage-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 0 0 8px;
+}
+
+.agent-usage .agent-usage-totals > div {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  padding: 6px 7px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.agent-usage-totals dd {
+  font-weight: 650;
+}
+
+.agent-usage-grouping {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+
+.agent-usage-grouping select {
+  min-inline-size: 0;
+}
