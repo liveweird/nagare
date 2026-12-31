@@ -230,7 +230,20 @@ button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: wait; }
 .card-signals { display: flex; flex-wrap: wrap; gap: 3px 7px; color: var(--muted); font-size: .62rem; line-height: 1.25; }
 .card-signals span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-signals .signal-blocked { color: var(--danger); font-weight: 650; }
-.board-card footer { min-height: 18px; display: flex; align-items: center; justify-content: space-between; gap: 5px; color: var(--muted); font-size: .63rem; }
+.board-card footer { min-height: 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; color: var(--muted); font-size: .63rem; }
+.card-id {
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--brand-0);
+  color: var(--brand-8);
+  font-family: ui-monospace, monospace;
+  font-size: .67rem;
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .attention-pill { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 3px; min-width: 0; color: var(--attention); font-weight: 650; }
 .attention-pill svg { width: 13px; height: 13px; flex: 0 0 auto; }
 .attention-pill.blocking { color: var(--danger); }

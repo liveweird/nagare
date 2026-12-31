@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0 (2026-12-31)
+
+### Added
+
+- Board cards show their Nagare ID in a small, tinted badge. The number matches the task’s link and stays readable in light and dark themes.
+
+### Upgrading from 0.10.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in again.
+
 ## 0.10.0 (2026-12-31)
 
 ### Added

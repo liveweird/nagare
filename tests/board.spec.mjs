@@ -155,6 +155,8 @@ test("board and task links survive history navigation, reload, and a fresh sign-
     await expect(page).toHaveURL(origin + boardPath);
     const cardLink = page.getByRole("link", { name: `Open ${cardTitle}`, exact: true });
     const tile = page.locator(".board-card").filter({ has: cardLink });
+    const taskId = tile.getByText(`#${card.id}`, { exact: true });
+    await expect(taskId).toBeVisible();
     const cardColors = () => tile.evaluate((element) => {
         const canvas = document.createElement("canvas").getContext("2d");
         const luminance = (color) => {
@@ -166,11 +168,15 @@ test("board and task links survive history navigation, reload, and a fresh sign-
         };
         const background = getComputedStyle(element).backgroundColor;
         const backdrop = luminance(background);
-        const contrast = (selector) => {
-            const text = luminance(getComputedStyle(element.querySelector(selector)).color);
-            return (Math.max(text, backdrop) + .05) / (Math.min(text, backdrop) + .05);
+        const contrast = (foreground, background) => (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
+        const badge = getComputedStyle(element.querySelector(".card-id"));
+        return {
+            background,
+            titleContrast: contrast(luminance(getComputedStyle(element.querySelector("a")).color), backdrop),
+            metadataContrast: contrast(luminance(getComputedStyle(element.querySelector("footer")).color), backdrop),
+            idContrast: contrast(luminance(badge.color), luminance(badge.backgroundColor)),
+            idBackground: badge.backgroundColor,
         };
-        return { background, titleContrast: contrast("a"), metadataContrast: contrast("footer") };
     });
     const lightDefault = (await cardColors()).background;
     await page.emulateMedia({ colorScheme: "dark" });
@@ -191,7 +197,15 @@ test("board and task links survive history navigation, reload, and a fresh sign-
         expect(colors.background).not.toBe(defaultBackground);
         expect(colors.titleContrast).toBeGreaterThanOrEqual(4.5);
         expect(colors.metadataContrast).toBeGreaterThanOrEqual(4.5);
+        expect(colors.idContrast).toBeGreaterThanOrEqual(4.5);
+        expect(colors.idBackground).not.toBe(colors.background);
     }
+    await page.setViewportSize({ width: 390, height: 800 });
+    const boardGrid = page.getByRole("region", { name: `${board.name} Kanban board` });
+    await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("new");
+    await expect(boardGrid.getByText(`#${card.id}`, { exact: true })).toBeVisible();
+    expect(await tile.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await expect(cardLink).toHaveAttribute("href", cardPath);
     await cardLink.click();
     const details = page.getByRole("complementary", { name: `Card details: ${cardTitle}` });
