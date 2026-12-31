@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, NagareApi } from "./api";
-import { compactAge, mergeExistingCard, mergeLocalCard, orderedBoardLanes, reconcileBoard } from "./App";
+import { mergeExistingCard, mergeLocalCard, orderedBoardLanes, reconcileBoard } from "./App";
+import { compactAge } from "./time";
 import { activityKindLabel } from "./ProjectTools";
 import type { Card } from "./types";
 

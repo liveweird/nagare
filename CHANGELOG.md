@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0 (2026-12-31)
+
+### Added
+
+- Open **Status history** in card details to see every recorded workflow visit on a shared timeline, including repeat visits and the elapsed time in the current status.
+- Tracked agent runs show their activity and optional remaining-time estimate. **Agent activity → Recorded tokens** shows the task total and per-model counts once usage is reported.
+- The Claude Code setup guide shows how to subscribe to scoped Ready notifications and check the monitor in `/tasks`. The MCP integration checks cover replaying a Ready notification after reconnecting.
+
+### Upgrading from 0.11.0
+
+Back up the database, run `make up` to update the API and gateway together, then run `make open`. Reconnect MCP clients after the upgrade. The database migration adds storage for agent runs. Existing cards begin showing totals as runs report usage.
+
 ## 0.11.0 (2026-12-31)
 
 ### Added

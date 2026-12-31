@@ -4,9 +4,9 @@ namespace nagare_api
 pub enum Op {
     Healthz, GetSession, ListProjects, CreateProject, ListAgentTokens, CreateAgentToken, RevokeAgentToken,
     GetBoard, GetArchive, GetOverview, GetActivity, GetChanges, ListLanes, ReorderLanes, MergeLanes, SplitLane,
-    PreviewMarkdown, ConfirmMarkdown, ImportStructured, ExportProject, CreateCard, SearchCards, ReadCard, ReadExternalCard, UpdateDetails,
+    PreviewMarkdown, ConfirmMarkdown, ImportStructured, ExportProject, CreateCard, SearchCards, ReadCard, ReadExternalCard, ReadStatusHistory, UpdateDetails,
     ListComments, AddComment, ArchiveCard, RestoreCard, MoveCard, ReorderCard, MergeCards, SplitCard, ChangeRelationship, ChangeChecklist,
-    RequestAttention, ResolveAttention,
+    RequestAttention, ResolveAttention, ReportCardRun,
 }
 
 pub struct RouteSpec { pub op: Op, pub method: http.Method, pub path: str }
@@ -37,6 +37,8 @@ pub fn route_table() -> Vec<RouteSpec> {
         RouteSpec { op: .SearchCards, method: .Get, path: "/api/v1/projects/{project}/cards" },
         RouteSpec { op: .ReadExternalCard, method: .Get, path: "/api/v1/projects/{project}/cards/by-external-id" },
         RouteSpec { op: .ReadCard, method: .Get, path: "/api/v1/projects/{project}/cards/{id}" },
+        RouteSpec { op: .ReadStatusHistory, method: .Get, path: "/api/v1/projects/{project}/cards/{id}/status-history" },
+        RouteSpec { op: .ReportCardRun, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/runs" },
         RouteSpec { op: .UpdateDetails, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/details" },
         RouteSpec { op: .ListComments, method: .Get, path: "/api/v1/projects/{project}/cards/{id}/comments" },
         RouteSpec { op: .AddComment, method: .Post, path: "/api/v1/projects/{project}/cards/{id}/comments" },

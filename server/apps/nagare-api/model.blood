@@ -84,6 +84,8 @@ pub struct CardResponse {
     pub prerequisites: Vec<CardReference>,
     pub dependents: Vec<CardReference>,
     pub checklist: Vec<ChecklistItem>,
+    @std.Json(rename: "agentRun") pub agent_run: Option<AgentRunResponse>,
+    @std.Json(rename: "agentUsage") pub agent_usage: Vec<AgentModelUsage>,
 }
 
 @derive(std.Json)
@@ -145,6 +147,8 @@ pub struct CardRow {
     pub prerequisites_json: str,
     pub dependents_json: str,
     pub checklist_json: str,
+    pub agent_run_json: Option<str>,
+    pub agent_usage_json: str,
 }
 
 @derive(sql.Row)
@@ -180,6 +184,11 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
     let prerequisites: Vec<CardReference> = try { std.json.decode<Vec<CardReference>>(row.prerequisites_json)? } catch { std.json.Bad { .. } => return .None }
     let dependents: Vec<CardReference> = try { std.json.decode<Vec<CardReference>>(row.dependents_json)? } catch { std.json.Bad { .. } => return .None }
     let checklist: Vec<ChecklistItem> = try { std.json.decode<Vec<ChecklistItem>>(row.checklist_json)? } catch { std.json.Bad { .. } => return .None }
+    let agent_run: Option<AgentRunResponse> = match row.agent_run_json {
+        .Some(value) => try { .Some(std.json.decode<AgentRunResponse>(value)?) } catch { std.json.Bad { .. } => return .None },
+        .None => .None,
+    }
+    let agent_usage: Vec<AgentModelUsage> = try { std.json.decode<Vec<AgentModelUsage>>(row.agent_usage_json)? } catch { std.json.Bad { .. } => return .None }
     let attention: Option<AttentionResponse> = match row.question {
         .Some(question) => .Some(AttentionResponse {
             question: question.clone(), blocking: row.blocking ?? false,
@@ -194,7 +203,7 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
         rank: row.rank, version: row.version, comment_count: row.comment_count, archived_at: row.archived_at.clone(),
         status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
         last_answer: row.last_answer.clone(),
-        parent, children, prerequisites, dependents, checklist,
+        parent, children, prerequisites, dependents, checklist, agent_run, agent_usage,
     })
 }
 

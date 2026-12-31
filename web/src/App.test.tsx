@@ -79,6 +79,56 @@ describe("Nagare board handoff", () => {
     expect(screen.queryByText("Choose release window")).not.toBeInTheDocument();
   });
 
+  it("updates agent activity on the board and in open details at the same card version", async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const now = Date.now();
+    const usage = [{ model: "reported-model", inputTokens: 25, outputTokens: 10, cachedInputTokens: 9, cacheWriteInputTokens: null }];
+    const agentUsage = [
+      { ...usage[0], inputTokens: 40, outputTokens: 20 },
+      { model: null, inputTokens: 5, outputTokens: 7, reasoningOutputTokens: 2 },
+    ];
+    let card: Card = { ...readyCard, status: "in_progress", attention: null, agentRun: {
+      client: "codex", state: "active", startedAt: new Date(now - 8 * 60_000).toISOString(),
+      updatedAt: new Date(now).toISOString(), expiresAt: new Date(now + 120_000).toISOString(),
+      estimateMinutes: { min: 10, max: 20 }, usage: [],
+    } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
+      if (path.endsWith("/board")) return json({ cards: [card] });
+      if (path.endsWith("/comments")) return json({ comments: [], nextBefore: null });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+      return json({ detail: "Unexpected request" }, 500);
+    }));
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    const link = await screen.findByRole("link", { name: `Open ${card.title}` });
+    const boardCard = within(link.closest("article")!);
+    expect(boardCard.getByText("Active")).toBeInTheDocument();
+    expect(boardCard.getByText(/~10–20m left/)).toBeInTheDocument();
+    await user.click(link);
+    const activity = within(screen.getByRole("region", { name: "Agent activity" }));
+    expect(activity.getByText("Active")).toBeInTheDocument();
+    expect(activity.queryByText("Total tokens")).not.toBeInTheDocument();
+
+    card = { ...card, agentRun: { ...card.agentRun!, state: "finished", usage }, agentUsage };
+    await waitFor(() => expect(stream).toBeDefined());
+    stream?.enqueue(new TextEncoder().encode("event: board\ndata: {\"project\":\"aleph\"}\n\n"));
+    expect(await activity.findByText("reported-model")).toBeInTheDocument();
+    expect(activity.getByText("Total tokens")).toHaveTextContent("Total tokens 72");
+    expect(activity.getByText("Cache read (input)")).toBeInTheDocument();
+    expect(activity.getByText("9")).toBeInTheDocument();
+    expect(activity.queryByText("Cache write (input)")).not.toBeInTheDocument();
+    expect(boardCard.getByText("Run finished")).toBeInTheDocument();
+    expect(boardCard.queryByText(/~10–20m left/)).not.toBeInTheDocument();
+    stream?.close();
+  });
+
   it("prepares a Feedback to Ready drop and sends the note only when confirmed", async () => {
     let card: Card = { ...readyCard, status: "feedback", attention: null };
     const fetch = vi.fn(async (input: RequestInfo | URL) => {

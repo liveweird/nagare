@@ -20,6 +20,12 @@ assert.equal(related?.prerequisites[0]?.title, "Prepare verification inputs");
 assert.deepEqual(related?.checklist.map(({ text, checked }) => ({ text, checked })), [
     { text: "Verify the output", checked: true },
 ]);
+const tracked = cards.find((card) => card.title === "Track agent usage across runs");
+assert.equal(tracked?.agentRun?.state, "finished");
+assert.deepEqual(tracked.agentUsage.map(({ model, inputTokens }) => ({ model, inputTokens })), [
+    { model: "claude-example", inputTokens: 152 },
+    { model: null, inputTokens: 75 },
+]);
 const comments = await fetch(`http://127.0.0.1:8080/api/v1/projects/${project}/cards/${discussion.id}/comments`, {
     headers: { Authorization: "Bearer " + process.env.NAGARE_OWNER_TOKEN },
     signal: AbortSignal.timeout(10_000),

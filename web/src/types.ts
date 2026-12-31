@@ -37,6 +37,25 @@ export interface ChecklistItem {
   depth?: number;
 }
 
+export interface TokenUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number | null;
+  cacheWriteInputTokens?: number | null;
+  reasoningOutputTokens?: number | null;
+}
+
+export interface AgentRun {
+  client: "claude_code" | "codex" | "other";
+  state: "active" | "idle" | "finished";
+  startedAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  estimateMinutes: { min: number; max: number } | null;
+  usage: TokenUsage[];
+}
+
 export interface Card {
   id: string;
   externalId?: string | null;
@@ -58,6 +77,8 @@ export interface Card {
   prerequisites?: CardReference[];
   dependents?: CardReference[];
   checklist?: ChecklistItem[];
+  agentRun?: AgentRun | null;
+  agentUsage?: TokenUsage[];
 }
 
 export interface StructuredImportCard {
@@ -80,6 +101,12 @@ export interface CardComment {
   body: string;
   author: Actor;
   createdAt: string;
+}
+
+export interface CardStatusVisit {
+  status: Status;
+  startedAt: string;
+  endedAt: string | null;
 }
 
 export interface CommentsPage {

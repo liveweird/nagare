@@ -371,6 +371,19 @@ test("reconnection recovers a missed move without resetting the open board", asy
         await createCard(`Review rollout notes for integration scenario ${index} before the owner handoff`, lane);
     }
     const moved = await createCard("Reorder this card while a browser is disconnected", lane);
+    const started = await request.post(`${cardsUrl}/${selected.id}/move`, {
+        headers: ownerHeaders, data: { status: "in_progress", expectedVersion: selected.version },
+    });
+    expect(started.ok()).toBe(true);
+    const model = "claude-browser-fixture-with-a-long-model-identifier";
+    const run = {
+        runId: "crowded-board-test-run", client: "claude_code", sequence: 1, state: "active",
+        estimateMinutes: { min: 10, max: 20 }, usage: [{ model, inputTokens: 110, outputTokens: 14 }],
+    };
+    const report = (snapshot) => request.post(`${cardsUrl}/${selected.id}/runs`, {
+        headers: { Authorization: "Bearer " + agent }, data: snapshot,
+    });
+    expect((await report(run)).ok()).toBe(true);
 
     const resume = Promise.withResolvers();
     let attempts = 0;
@@ -392,9 +405,14 @@ test("reconnection recovers a missed move without resetting the open board", asy
         const collapsedLane = board.getByRole("button", { name: /^Release follow-up lane/ });
         await collapsedLane.click();
         await expect(collapsedLane).toHaveAttribute("aria-expanded", "false");
+        const selectedTile = board.locator(`[data-board-card="${selected.id}"]`);
+        await expect(selectedTile.getByText("Active", { exact: true })).toBeVisible();
+        await expect(selectedTile.getByText("~10–20m left", { exact: false })).toBeVisible();
+        expect(await selectedTile.evaluate((tile) => tile.scrollWidth <= tile.clientWidth)).toBe(true);
         await board.getByRole("link", { name: "Open " + selected.title, exact: true }).click();
         const details = page.getByRole("complementary", { name: "Card details: " + selected.title });
         await expect(details.getByRole("heading", { name: "Rollout notes" })).toBeVisible();
+        await expect(details.getByText(model, { exact: true })).toBeVisible();
         const block = details.locator("pre").filter({ hasText: code });
         await expect(block).toBeVisible();
         expect(await block.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
@@ -415,6 +433,8 @@ test("reconnection recovers a missed move without resetting the open board", asy
         await expect(details).toBeVisible();
         await expect(collapsedLane).toHaveAttribute("aria-expanded", "false");
         expect(await board.evaluate((element) => element.scrollTop)).toBe(scroll);
+        expect((await report({ ...run, sequence: 2, state: "idle", estimateMinutes: null })).ok()).toBe(true);
+        await expect(details.getByText("Idle", { exact: true })).toBeVisible({ timeout: 4_000 });
     } finally {
         resume.resolve();
     }
@@ -521,6 +541,37 @@ async function seedBoard(request, project, cards) {
     expect(imported.status()).toBe(201);
     return { base, url: `${origin}/boards/${project.slug}`, ids: (await imported.json()).cardIds };
 }
+
+test("card details show repeated status visits and update after an external move", async ({ page, request }) => {
+    const title = "Status history from an open card";
+    const { base, url, ids: [id] } = await seedBoard(request, {
+        slug: "zz-status-history-check", name: "Status history check",
+    }, [{ title, lane: "Delivery", status: "ready" }]);
+    let version = 1;
+    const move = async status => {
+        const response = await request.post(`${base}/cards/${id}/move`, {
+            headers: ownerHeaders, data: { status, expectedVersion: version },
+        });
+        expect(response.status()).toBe(200);
+        version = (await response.json()).version;
+    };
+    await move("in_progress");
+    await move("on_hold");
+    await openOwnerBoard(page, `${url}/cards/${id}`);
+    const details = page.getByRole("complementary", { name: `Card details: ${title}` });
+    const history = details.getByRole("region", { name: "Status history" });
+    const rows = history.getByRole("listitem");
+    await expect(rows.locator("strong")).toHaveText(["Ready", "In progress", "On hold"]);
+    await expect(rows.last()).toContainText("Ongoing");
+
+    const heading = details.getByRole("heading", { name: title, exact: true });
+    await heading.focus();
+    await move("in_progress");
+    await expect(rows.locator("strong")).toHaveText(["Ready", "In progress", "On hold", "In progress"]);
+    await expect(rows.filter({ hasText: "Ongoing" })).toHaveCount(1);
+    await expect(rows.last()).toContainText("Ongoing");
+    await expect(heading).toBeFocused();
+});
 
 test("the board switches grouping and supports bookmarks for a single lane and its cards", async ({ page, request }) => {
     const project = { slug: "zz-lane-view-check", name: "Lane view check" };

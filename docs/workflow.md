@@ -20,6 +20,8 @@ The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PRO
 
 Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are stored as text and rendered as Markdown in the browser’s details panel. Tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
 
+**Status history** shows each recorded workflow visit in chronological order. Each bar shares the same time axis, with its duration next to the status. Returning to a status adds another row. The current row updates while the card is open.
+
 ## Relationships and checklists
 
 Open a card’s Relationships section to set its parent, link an existing card as a subtask, or add a prerequisite. A card has at most one parent and can have several prerequisites. The links show card titles and statuses in both directions. Board cards show relationship counts and call out unfinished prerequisites. New relationships connect active cards in the same project, and each relationship type rejects cycles.
@@ -58,7 +60,15 @@ Changes lists recorded card and lane activity. The owner can open archived cards
 
 An attention request records a question or issue and can mark the card as blocked. It appears on the card's current column and in Needs you. The owner resolves it by recording an answer, which remains available for the next agent. The pilot allows one open request per card.
 
-Show a labeled indication for an open question, an explicit blocker, and a recent change. A status age measures elapsed time since the last status transition. Reordering or answering a question does not restart status age. Active agent work time would require session instrumentation.
+Show a labeled indication for an open question, an explicit blocker, and a recent change. A status age measures elapsed time since the last status transition. Reordering or answering a question does not restart status age.
+
+## Agent runs
+
+When starting work on a card, a client can create an explicit run using `report_card_run` over MCP or `POST /api/v1/projects/{project}/cards/{id}/runs`. Use a new random run ID for each invocation and increasing sequence numbers for snapshots. Include the client, the run state (`active`, `idle`, or `finished`), its cumulative measured usage by model, and either a remaining-time range in minutes or null. Use an empty usage array until measurements are available and a null model for counts the client can’t attribute. Input totals include any reported cached input. Output totals include any reported reasoning tokens.
+
+Send periodic reports while a run is active, including during long-running tools. Nagare marks active and idle reports as stale after two minutes without an update. A finished report closes the run. Retry the latest snapshot with its original sequence. Usage shown on the card is the sum of the latest snapshots for its runs, so a heartbeat or retry does not add usage.
+
+The board shows an activity label and elapsed run time on tracked cards in In Progress or Release. In card details, **Agent activity** shows the latest run, and **Recorded tokens** shows the card total and the breakdown by model once usage has been reported. Earlier runs without measurements have no recorded total. Reported state and estimates describe the agent run. Workflow moves still use the usual card tools. A client can submit a final snapshot after moving a card to Feedback or Done, while archived cards are read-only. Run reports are saved in the database and omitted from project import and export.
 
 ## Comments
 
@@ -105,7 +115,7 @@ With a project token, use `events/list` to discover topics, then `events/stream`
 | `attention.resolved` | The owner answers a blocking or nonblocking question. |
 | `comment.added` | A new comment is recorded. |
 
-Omitting the cursor starts at the current end of the project log. To include existing work, establish the cursor first and read the current board. Save the returned cursor after processing each batch, including empty filtered pages. Drain `hasMore` before waiting. Resume with the same project, topic and filters, and deduplicate by event ID on retries. Access is checked on each read, including while a push subscription is idle.
+Omitting the cursor starts at the current end of the project log. To include existing work, establish the cursor first and read the current board. Save the returned cursor after processing each batch, including empty filtered pages. Drain `hasMore` before waiting. For push, `notifications/events/active` confirms the stream is running and provides the initial cursor. Save subsequent cursors from event and heartbeat notifications as you consume them. Resume with the same project, topic and filters, and deduplicate by event ID on retries. Access is checked on each read, including while a push subscription is idle.
 
 Events contain identifiers, actor role, activity kind, time and available status information. Use `get_card` or `list_comments` to read current content. Check the latest card version before calling `start_card`. Watch `card.status_changed` for owner moves to `releasing` and recheck the card before starting a release. The Feedback-to-Ready notification also works through `card.ready`. Read the owner’s latest comments before starting the fixes.
 
