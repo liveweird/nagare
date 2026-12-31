@@ -122,6 +122,7 @@ const cardSchema = z.object({
   lane: z.string(),
   description: z.string(),
   tags: z.array(z.string()),
+  focused: z.boolean().optional(),
   commentCount: z.number().int().nonnegative(),
   archivedAt: z.string().datetime().nullable(),
   status: z.enum(cardStatuses),
@@ -157,6 +158,7 @@ const structuredCardSchema = z.object({
   lane: laneSchema.optional(),
   description: descriptionSchema.optional(),
   tags: tagsSchema.optional(),
+  focused: z.boolean().optional(),
   status: z.enum(cardStatuses).optional(),
   completed: z.boolean().optional(),
   externalId: externalIdSchema.nullable().optional(),
@@ -230,7 +232,7 @@ export function createNagareMcpHandler(
 
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
-    { name: "nagare", version: "0.13.0" },
+    { name: "nagare", version: "0.14.0" },
     { maxToolInputElements: 4_096, extensions: [projectEvents(backend)] },
   );
 
@@ -578,7 +580,7 @@ function buildServer(backend: BackendClient): McpServer {
     "import_structured_cards",
     {
       title: "Import structured cards",
-      description: "Create up to 500 project cards with relationships. Agents cannot import cards into Release. Supply cards directly, or use source for a JSON array or export_project JSON for large batches. Source is limited to 2 MiB. References identify cards within this request. Retry with the same request ID and payload.",
+      description: "Create up to 500 project cards with relationships. Agents cannot import focused cards or cards in Release. Supply cards directly, or use source for a JSON array or export_project JSON for large batches. Source is limited to 2 MiB. References identify cards within this request. Retry with the same request ID and payload.",
       inputSchema: z.object({
         project: z.string().min(1).describe("Project slug"),
         requestId: requestIdSchema,

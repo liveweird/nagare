@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.13.0
+  version: 0.14.0
   description: |
     Board and handoff operations shared by the browser and the MCP adapter.
     On the configured loopback origin, the gateway also accepts a browser session
@@ -376,7 +376,7 @@ paths:
       - $ref: '#/components/parameters/Project'
     post:
       operationId: importStructuredCards
-      description: Creates up to 500 cards and 5000 prerequisite links atomically within a 1 MiB JSON request. Cards retain their supplied workflow status. Only the owner can import cards into Release. Identical retries return the original receipt.
+      description: Creates up to 500 cards and 5000 prerequisite links atomically within a 1 MiB JSON request. Cards retain their supplied workflow status. Only the owner can import focused cards or cards into Release. Identical retries return the original receipt.
       requestBody:
         required: true
         content:
@@ -587,7 +587,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: updateCardDetails
-      description: Updates the supplied fields on an active card. The rank, status age, and attention history are preserved.
+      description: Updates the supplied fields on an active card. Only the owner can change Focus. The rank, status age, and attention history are preserved.
       requestBody:
         required: true
         content:
@@ -600,14 +600,17 @@ paths:
                 - required: [lane]
                 - required: [description]
                 - required: [tags]
+                - required: [focused]
               properties:
                 title: { $ref: '#/components/schemas/Title' }
                 lane: { $ref: '#/components/schemas/Lane' }
                 description: { $ref: '#/components/schemas/Description' }
                 tags: { $ref: '#/components/schemas/Tags' }
+                focused: { type: boolean }
                 expectedVersion: { $ref: '#/components/schemas/Version' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/relationships:
@@ -1053,6 +1056,7 @@ components:
         lane: { $ref: '#/components/schemas/Lane' }
         description: { $ref: '#/components/schemas/Description' }
         tags: { $ref: '#/components/schemas/Tags' }
+        focused: { type: boolean, default: false }
         status: { $ref: '#/components/schemas/Status' }
         completed:
           type: boolean
@@ -1100,7 +1104,7 @@ components:
             allOf:
               - $ref: '#/components/schemas/StructuredCard'
               - type: object
-                required: [id, rank, version, createdAt, statusSince, updatedAt, archivedAt, comments, attention]
+                required: [id, rank, version, createdAt, statusSince, updatedAt, archivedAt, comments, attention, focused]
                 properties:
                   id: { $ref: '#/components/schemas/CardId' }
                   rank: { type: integer }
@@ -1491,7 +1495,7 @@ components:
               description: After this time an active or idle report is stale. Finished reports remain terminal.
     Card:
       type: object
-      required: [id, title, lane, description, tags, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt, parent, children, prerequisites, dependents, checklist]
+      required: [id, title, lane, description, tags, focused, commentCount, status, rank, version, statusSince, updatedAt, attention, archivedAt, parent, children, prerequisites, dependents, checklist]
       properties:
         id: { $ref: '#/components/schemas/CardId' }
         externalId:
@@ -1500,6 +1504,9 @@ components:
         lane: { $ref: '#/components/schemas/Lane' }
         description: { $ref: '#/components/schemas/Description' }
         tags: { $ref: '#/components/schemas/Tags' }
+        focused:
+          type: boolean
+          description: Whether the owner has marked this card for Focus.
         parent:
           anyOf:
             - $ref: '#/components/schemas/RelatedCard'

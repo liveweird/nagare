@@ -13,6 +13,7 @@ describe("board toolbar", () => {
     const onOpenArchive = vi.fn();
     const transferTrigger = createRef<HTMLElement>();
     render(<BoardToolbar projectName="Website refresh" cardCount={5} laneCount={2} linesEnabled={false}
+      search={{ panelId: "search-filters", expanded: false, count: 0, onToggle: vi.fn() }}
       onToggleLines={vi.fn()} onOpenTools={vi.fn()} createTrigger={createRef<HTMLButtonElement>()}
       onCreate={vi.fn()} transferTrigger={transferTrigger} onImport={onImport} onExport={vi.fn()}
       exportBusy={false} archiveHref="/boards/website-refresh/archive" onOpenArchive={onOpenArchive} />);

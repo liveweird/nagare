@@ -14,6 +14,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 9, name: "project_portability", up: PROJECT_PORTABILITY },
         sql.Migration { version: 10, name: "feedback_status", up: FEEDBACK_STATUS },
         sql.Migration { version: 11, name: "agent_runs", up: AGENT_RUNS },
+        sql.Migration { version: 12, name: "card_focus", up: CARD_FOCUS },
     ]
 }
 
@@ -198,4 +199,8 @@ CREATE TABLE card_agent_runs (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (card_id, run_id)
 );
+"#
+
+priv const CARD_FOCUS: str = r#"
+ALTER TABLE cards ADD COLUMN focused BOOLEAN NOT NULL DEFAULT FALSE;
 "#

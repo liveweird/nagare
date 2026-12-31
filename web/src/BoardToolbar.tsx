@@ -1,11 +1,13 @@
 import { useEffect, useRef, type ReactNode, type RefCallback, type RefObject } from "react";
-import { ArchiveIcon, ChevronIcon, ExportIcon, ImportIcon, LinksIcon, PlusIcon, SettingsIcon } from "./icons";
+import { ArchiveIcon, ChevronIcon, ExportIcon, ImportIcon, LinksIcon, PlusIcon, SearchIcon, SettingsIcon } from "./icons";
 import { followWorkspaceLink } from "./routes";
 
 interface BoardToolbarProps {
   projectName: string;
   cardCount: number;
   laneCount: number;
+  search: { panelId: string; expanded: boolean; count: number; trigger?: RefObject<HTMLButtonElement | null>; onToggle: () => void };
+  matchingCount?: number;
   groupByLane?: boolean;
   onToggleGrouping?: () => void;
   laneViewControl?: RefCallback<HTMLAnchorElement | HTMLButtonElement>;
@@ -24,7 +26,7 @@ interface BoardToolbarProps {
   onOpenArchive: () => void;
 }
 
-export function BoardToolbar({ projectName, cardCount, laneCount, groupByLane, onToggleGrouping, laneViewControl, focusedLane, linesEnabled, onToggleLines, legend,
+export function BoardToolbar({ projectName, cardCount, laneCount, search, matchingCount, groupByLane, onToggleGrouping, laneViewControl, focusedLane, linesEnabled, onToggleLines, legend,
   onOpenTools, createTrigger, onCreate, transferTrigger, onImport, onExport, exportBusy, archiveHref,
   onOpenArchive }: BoardToolbarProps) {
   const transfer = useRef<HTMLDetailsElement>(null);
@@ -57,10 +59,17 @@ export function BoardToolbar({ projectName, cardCount, laneCount, groupByLane, o
             ? <a ref={laneViewControl} href={focusedLane.allLanesHref} className="button-link" onClick={(event) => followWorkspaceLink(event, focusedLane.onShowAll)}>All lanes</a>
             : onToggleGrouping && <button ref={laneViewControl} type="button" aria-pressed={groupByLane} onClick={onToggleGrouping}>Group by lane</button>}
           <button type="button" className="action-with-icon" onClick={(event) => onOpenTools(event.currentTarget)}><SettingsIcon /> Project tools</button>
+          <button ref={search.trigger} type="button" className="action-with-icon board-search-toggle" aria-expanded={search.expanded} aria-controls={search.panelId}
+            aria-description={search.count > 0 ? `${search.count} active filters` : undefined} onClick={search.onToggle}>
+            <SearchIcon /> Search{search.count > 0 && <span className="board-search-count" aria-hidden="true">{search.count}</span>}
+          </button>
           <button type="button" className="action-with-icon" aria-pressed={linesEnabled} onClick={onToggleLines}><LinksIcon /> Relationship lines</button>
         </div>
         <div className="board-summary">
           <p>{focusedLane ? <>{focusedLane.name} · {cardCount} cards</> : <>{cardCount} cards · {laneCount || 1} lanes</>}</p>
+          <p role="status" className={matchingCount === undefined ? "sr-only" : undefined}>
+            {matchingCount === undefined ? "" : matchingCount === 0 ? "No matching cards" : `${matchingCount} of ${cardCount} cards match`}
+          </p>
           {linesEnabled && legend}
         </div>
       </div>

@@ -232,6 +232,10 @@
   border-inline: 1px solid var(--border);
 }
 
+.swimlane-cell[data-column-color] {
+  background-color: color-mix(in srgb, var(--surface) 92%, var(--column-accent));
+}
+
 .swimlane-cell[data-collapsed] {
   justify-items: center;
 }

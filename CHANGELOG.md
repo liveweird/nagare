@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.14.0 (2026-12-31)
+
+### Added
+
+- Open **Search** on the board to combine title, description, workflow statuses, lanes, a tag, flags, and a recent-change window. Collapse the panel to keep filters applied while you use the board.
+- Mark a favourite with **Focus** in task details. Search can filter for Focus and for cards with a blocking attention request.
+
+### Changed
+
+- Manage lanes in a vertical list. Drag a lane or use the arrow buttons to reorder it. Check a lane and confirm to merge it, or check the cards to move into a new lane when splitting.
+- A colored column gives its lane backgrounds a softer tint than its task cards.
+- Open recent activity directly from the **Changes** tab in Project tools.
+
+### Upgrading from 0.13.0
+
+Back up the database, run `make up` to update the API and gateway together, and run `make open` to sign in again. The database migration adds the Focus flag, which starts off for existing cards.
+
 ## 0.13.0 (2026-12-31)
 
 ### Added

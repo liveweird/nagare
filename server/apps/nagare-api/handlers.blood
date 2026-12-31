@@ -27,6 +27,7 @@ priv struct DetailsRequest {
     lane: Option<str>,
     description: Option<str>,
     tags: Option<Vec<str>>,
+    focused: Option<bool>,
     @std.Json(rename: "expectedVersion") expected_version: i64,
 }
 
@@ -278,8 +279,9 @@ pub fn update_details_handler(principal: Principal, req: http.Request) -> http.R
     let .Some(id) = card_id(req) else { return bad_request("The card id is invalid") }
     let .Some(body) = json_body<DetailsRequest>(req) else { return bad_request("The body must contain expectedVersion and at least one card field") }
     if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
-    if body.title is .None && body.lane is .None && body.description is .None && body.tags is .None {
-        return bad_request("At least one of title, lane, description or tags is required")
+    if body.focused is .Some && principal.actor != .Owner { return forbidden("Only the owner can change a card's Focus flag") }
+    if body.title is .None && body.lane is .None && body.description is .None && body.tags is .None && body.focused is .None {
+        return bad_request("At least one of title, lane, description, tags or focused is required")
     }
     let title: Option<str> = match body.title {
         .Some(value) => {
@@ -309,7 +311,7 @@ pub fn update_details_handler(principal: Principal, req: http.Request) -> http.R
         },
         .None => .None,
     }
-    match update_details(project, id, CardPatch { title, lane, description, tags }, body.expected_version, principal.actor, now_ms())? {
+    match update_details(project, id, CardPatch { title, lane, description, tags, focused: body.focused }, body.expected_version, principal.actor, now_ms())? {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),

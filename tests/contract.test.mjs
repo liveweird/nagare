@@ -213,6 +213,56 @@ test("board events cover successful HTTP writes within the caller's scope", asyn
     assert.deepEqual(await agentEvent(), shared, "the scoped agent must not receive private project events");
 });
 
+test("the owner can focus a card independently of blocking attention and workflow position", async (t) => {
+    const card = await call("POST", projectPath + "/cards", {
+        token: owner, status: 201, params: { project }, body: { title: "Focus persists after recreation" },
+    });
+    assert.equal(card.focused, false);
+    const params = { project, id: card.id };
+    const write = (route, token, body, status = 200) => call("POST", cardPath + route, { token, params, body, status });
+    const focus = (previous, focused, token = owner, status = 200) =>
+        write("/details", token, { expectedVersion: previous.version, focused }, status);
+    const working = await write("/move", owner, { status: "in_progress", expectedVersion: card.version });
+    await focus(working, true, agent, 403);
+    const asked = await write("/attention", agent, {
+        question: "Can the owner confirm the next step?", blocking: true, expectedVersion: working.version,
+    });
+    assert.equal(asked.focused, false);
+    const boardEvent = await openEvents(t, agent);
+    assert.deepEqual(await boardEvent(), { type: "ready", data: {} });
+
+    const marked = await focus(asked, true);
+    assert.deepEqual(await boardEvent(), { type: "board", data: { project } });
+    assert.equal(marked.focused, true);
+    assert.equal(marked.version, asked.version + 1);
+    for (const field of ["status", "rank", "statusSince", "attention"]) assert.deepEqual(marked[field], asked[field]);
+    await focus(asked, false, owner, 409);
+    await write("/details", agent, { expectedVersion: marked.version, title: "An unauthorized edit", focused: false }, 403);
+    const rpc = await connectMcp(origin, agent);
+    const loaded = await rpc({
+        id: 2, method: "tools/call", params: { name: "get_card", arguments: { project, cardId: card.id } },
+    });
+    assert.deepEqual(loaded.structuredContent, marked);
+    const edited = await write("/details", agent, { expectedVersion: marked.version, description: "An ordinary scoped edit." });
+    assert.equal(edited.focused, true);
+
+    const unmarked = await focus(edited, false);
+    assert.equal(unmarked.focused, false);
+    assert.deepEqual(unmarked.attention, asked.attention);
+    const focusedAgain = await focus(unmarked, true);
+    const answered = await write("/attention/resolve", owner, {
+        answer: "Continue the work.", expectedVersion: focusedAgain.version,
+    });
+    assert.equal(answered.focused, true);
+    assert.equal(answered.attention, null);
+    const archived = await write("/archive", owner, { expectedVersion: answered.version });
+    assert.equal(archived.focused, true);
+    await focus(archived, false, owner, 404);
+    const restored = await write("/restore", owner, { expectedVersion: archived.version });
+    assert.equal(restored.focused, true);
+    assert.equal(restored.archivedAt, null);
+});
+
 test("ordinary comments paginate and retry without changing the Ready claim version", async () => {
     const card = await call("POST", projectPath + "/cards", {
         token: owner, status: 201, params: { project }, body: { title: "Follow the release discussion" },
@@ -1166,8 +1216,17 @@ test("structured import, export, and scoped archive preserve external identity a
     const receipt = await tool("import_structured_cards", { requestId, cards });
     assert.equal(receipt.cardIds.length, cards.length);
     assert.deepEqual(await call("POST", structuredPath, {
-        token: scoped, params, body: { requestId, cards },
+        token: scoped, params, body: { requestId, cards: cards.map((card) => ({ ...card, focused: false })) },
     }), receipt);
+    await call("POST", structuredPath, {
+        token: owner, status: 409, params, body: { requestId, cards: [{ ...cards[0], focused: true }, ...cards.slice(1)] },
+    });
+    await call("POST", structuredPath, {
+        token: scoped, status: 403, params, body: {
+            requestId: "structured-focus",
+            cards: [{ ref: "focused", title: "Only owner may import a focused card", focused: true }],
+        },
+    });
     const releaseImport = {
         requestId: "structured-release",
         cards: [
@@ -1231,7 +1290,10 @@ test("structured import, export, and scoped archive preserve external identity a
     const answered = await call("POST", cardPath + "/attention/resolve", {
         token: owner, params: cardParams, body: { answer: "Yes, include it.", expectedVersion: asked.version },
     });
-    const archived = await tool("archive_card", { cardId: card.id, expectedVersion: answered.version });
+    const focused = await call("POST", cardPath + "/details", {
+        token: owner, params: cardParams, body: { focused: true, expectedVersion: answered.version },
+    });
+    const archived = await tool("archive_card", { cardId: card.id, expectedVersion: focused.version });
     assert.equal(archived.status, "in_progress");
     assert.equal(archived.externalId, externalId);
     assert.ok(archived.archivedAt);
@@ -1247,6 +1309,7 @@ test("structured import, export, and scoped archive preserve external identity a
     assert.equal(exported.cards.length, cards.length + releaseImport.cards.length);
     assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).comments[0].body, "Retain this comment in the export.");
     assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).attention[0].answer, "Yes, include it.");
+    assert.equal(exported.cards.find(({ externalId: id }) => id === externalId).focused, true);
     assert.ok(exported.activity.some(({ actor, kind }) => actor === "agent" && kind === "archived"));
     assert.ok(!JSON.stringify(exported).includes("Portable project integration"));
     await call("GET", exportPath, { token: scoped, status: 403, params: { project: destination } });
@@ -1261,6 +1324,7 @@ test("structured import, export, and scoped archive preserve external identity a
     const copied = await call("GET", externalPath, { token: owner, params: { project: destination }, query: { externalId } });
     assert.notEqual(copied.id, card.id);
     assert.equal(copied.status, archived.status);
+    assert.equal(copied.focused, true);
     assert.ok(copied.archivedAt);
     assert.equal(copied.prerequisites[0].blocking, false);
     const restored = await tool("restore_card", { cardId: card.id, expectedVersion: archived.version });

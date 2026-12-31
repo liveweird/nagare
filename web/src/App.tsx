@@ -6,13 +6,15 @@ import { AgentActivityDetails, CardAgentActivity } from "./AgentActivity";
 import { ApiError, connectBrowserSession, disconnectBrowserSession, NagareApi, type BoardAccess, type BoardEvent } from "./api";
 import { readAppearance, saveAppearance, type Appearance } from "./appearance";
 import { BoardGrid } from "./BoardGrid";
+import { BoardSearchPanel } from "./BoardSearchPanel";
 import { BoardToolbar } from "./BoardToolbar";
+import { boardCutoff, boardFilterCount, boardTagChoices, EMPTY_BOARD_FILTERS, filterBoardCards, type BoardFilters } from "./boardFilters";
 import { RelationshipLegend, useRelationshipLines } from "./RelationshipLines";
 import { CardWorkflows } from "./CardWorkflows";
 import { CardDependencies } from "./CardDependencies";
 import { CardStatusHistory } from "./CardStatusHistory";
 import { ConnectionStatus } from "./ConnectionStatus";
-import { ArchiveIcon, AttentionIcon, ChevronIcon, CommentIcon, CopyLinkIcon, EditIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, SaveIcon, UserIcon } from "./icons";
+import { ArchiveIcon, AttentionIcon, ChevronIcon, CommentIcon, CopyLinkIcon, EditIcon, FocusIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, SaveIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
 import { ProjectAgentTokens } from "./ProjectAgentTokens";
 import { ProjectTools } from "./ProjectTools";
@@ -25,6 +27,7 @@ import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type I
 type View = { type: "needs" } | { type: "board"; project: string; lane?: string } | { type: "archive"; project: string } | { type: "changelog" };
 
 const EMPTY_BOARD: Board = { cards: [] };
+const CLOSED_BOARD_SEARCH = { open: false, filters: EMPTY_BOARD_FILTERS };
 
 function cardListRoute(project: string, location: CardLocation, lane?: string): WorkspaceRoute {
   return location === "archive" ? { type: "archive", project } : { type: "board", project, lane };
@@ -780,6 +783,12 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
   const [showImport, setShowImport] = useState<"markdown" | "json" | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [groupByLane, setGroupByLane] = useState(true);
+  const [projectSearch, setProjectSearch] = useState(new Map<string, { open: boolean; filters: BoardFilters }>());
+  const [filterTime, setFilterTime] = useState(Date.now);
+  const searchId = useId();
+  const searchTrigger = useRef<HTMLButtonElement>(null);
+  const searchTitle = useRef<HTMLInputElement>(null);
+  const focusSearchTitle = useRef(false);
   const [feedbackMove, setFeedbackMove] = useState<{ project: string; cardId: string } | null>(null);
   const lines = useRelationshipLines();
   const layout = useRef<HTMLElement>(null);
@@ -797,6 +806,28 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
   selectedCardId.current = selectedCard?.id ?? null;
   const lanes = useMemo(() => orderedBoardLanes(board), [board]);
   const cardCount = focusLane === undefined ? board.cards.length : board.cards.filter((card) => card.lane === focusLane).length;
+  const search = projectSearch.get(project.slug) ?? CLOSED_BOARD_SEARCH;
+  const cutoff = boardCutoff(search.filters, filterTime);
+  const filterCount = boardFilterCount(search.filters, cutoff);
+  const matchingCards = useMemo(() => filterCount ? filterBoardCards(board.cards, search.filters, cutoff) : undefined,
+    [board.cards, search.filters, cutoff, filterCount]);
+  const matchingCount = focusLane === undefined ? matchingCards?.length : matchingCards?.filter((card) => card.lane === focusLane).length;
+  const tagChoices = useMemo(() => boardTagChoices(board.cards), [board.cards]);
+  const timeFilterActive = cutoff !== null;
+  useEffect(() => {
+    if (!timeFilterActive) return;
+    const timer = window.setInterval(() => setFilterTime(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, [timeFilterActive]);
+  useLayoutEffect(() => {
+    if (!search.open || !focusSearchTitle.current) return;
+    focusSearchTitle.current = false;
+    searchTitle.current?.focus();
+  }, [search.open]);
+  const updateSearch = (next: typeof CLOSED_BOARD_SEARCH) => {
+    setProjectSearch((current) => new Map(current).set(project.slug, next));
+    setFilterTime(Date.now());
+  };
   useEffect(() => { setShowCreate(false); setShowImport(null); }, [project.slug, focusLane]);
   const downloadExport = async () => {
     if (exportBusy) return;
@@ -873,6 +904,12 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
     <section ref={layout} className={selectedCard ? "board-layout details-open" : "board-layout"}>
       <div className="board-main">
         <BoardToolbar projectName={project.name} cardCount={cardCount} laneCount={lanes.length}
+          search={{ panelId: searchId, expanded: search.open, count: filterCount, trigger: searchTrigger,
+            onToggle: () => {
+              focusSearchTitle.current = !search.open;
+              updateSearch({ ...search, open: !search.open });
+            } }}
+          matchingCount={matchingCount}
           groupByLane={groupByLane} onToggleGrouping={() => setGroupByLane((grouped) => !grouped)}
           laneViewControl={(element) => { laneViewControl.current = element; }}
           focusedLane={focusLane === undefined ? undefined : {
@@ -885,10 +922,23 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
           onImport={(kind) => { setShowCreate(false); setShowImport(kind); }}
           onExport={() => void downloadExport()} exportBusy={exportBusy}
           archiveHref={archiveHref(project.slug)} onOpenArchive={onOpenArchive} />
-        {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} initialLane={focusLane} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => { setShowCreate(false); createTrigger.current?.focus(); }} onError={onError} />}
-        {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) transferTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
-        {showImport === "json" && <StructuredImporter key={`json-import:${project.slug}`} api={api} project={project.slug} onImported={onImportCommitted} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
-        <BoardGrid key={project.slug} projectSlug={project.slug} projectName={project.name} cards={board.cards} lanes={lanes}
+        <div className="board-inline-tools">
+          <div id={searchId} hidden={!search.open} onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            event.preventDefault();
+            event.stopPropagation();
+            updateSearch({ ...search, open: false });
+            searchTrigger.current?.focus();
+          }}>
+            {search.open && <BoardSearchPanel id={`${searchId}-fields`} titleInput={searchTitle} criteria={search.filters} statuses={STATUSES} lanes={lanes} tags={tagChoices}
+              onChange={(filters) => updateSearch({ ...search, filters })}
+              onClear={() => updateSearch({ ...search, filters: EMPTY_BOARD_FILTERS })} />}
+          </div>
+          {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} initialLane={focusLane} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => { setShowCreate(false); createTrigger.current?.focus(); }} onError={onError} />}
+          {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) transferTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
+          {showImport === "json" && <StructuredImporter key={`json-import:${project.slug}`} api={api} project={project.slug} onImported={onImportCommitted} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
+        </div>
+        <BoardGrid key={project.slug} projectSlug={project.slug} projectName={project.name} cards={board.cards} matchingCards={matchingCards} lanes={lanes}
           groupByLane={groupByLane} focusLane={focusLane} onOpenLane={(lane) => { pendingLaneFocus.current = true; onOpenLane(lane); }}
           showLines={lines.enabled} selectedId={selectedCard?.id}
           onMoveCard={moveDraggedCard}
@@ -1138,6 +1188,7 @@ function BoardCard({ project, card, lane, selected, onSelect, linkRef }: { proje
       </div> : null}
       <footer>
         <span className="card-id">#{card.id}</span>
+        {card.focused && <span className="card-focus"><FocusIcon filled /> Focus</span>}
         {card.attention && <span className={card.attention.blocking ? "attention-pill blocking" : "attention-pill"}>
           {card.attention.blocking ? <AttentionIcon /> : <QuestionIcon />}
           {card.attention.blocking ? "Blocked" : card.attention.requestedBy === "agent" ? "Question" : "Attention"}
@@ -1426,6 +1477,12 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
       setLinkNotice("Could not copy the link. Copy the address from your browser.");
     }
   };
+  const toggleFocus = () => {
+    const expectedVersion = card.version;
+    void run(() => api.updateCardDetails(project, card.id, { focused: !card.focused, expectedVersion })).then((updated) => {
+      if (updated) setDetailsVersion((version) => version === expectedVersion ? updated.version : version);
+    });
+  };
   return (
     <TaskDetailsFrame titleId={`${titleId}-card-title`} label={`Card details: ${card.title}`} onClose={onClose} suspendModal={suspendModal}
       notice={actionError && <div className="error-banner"><span role="alert">{actionError}</span><button type="button" onClick={() => {
@@ -1441,6 +1498,11 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
           <h2 ref={heading} id={`${titleId}-card-title`} tabIndex={-1}>{card.title}</h2>
           <div className="card-link-actions">
             <button type="button" className="action-with-icon" onClick={() => void copyCardLink()}><CopyLinkIcon /> Copy link</button>
+            {archived
+              ? card.focused && <span className="card-focus"><FocusIcon filled /> Focus</span>
+              : <button type="button" className="action-with-icon" aria-pressed={card.focused === true} aria-disabled={busy} onClick={toggleFocus}>
+                <FocusIcon filled={card.focused} /> Focus
+              </button>}
             <span role="status">{linkNotice}</span>
           </div>
         </div>
@@ -1594,6 +1656,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.14.0</span><h2>Board search, Focus, and lane controls</h2><p>Search directly on the board, mark favourites with Focus, and manage lanes in a vertical list with drag handles and checkbox-based merge and split.</p></article>
       <article><span>0.13.0</span><h2>Full-screen task details</h2><p>Expand a task to fill the browser window. Restore the side pane to return to the board without losing your edits.</p></article>
       <article><span>0.12.0</span><h2>Status history and agent usage</h2><p>Card details show time spent in each status and recorded tokens from tracked agent runs. A subscribed coding session can receive Ready notifications.</p></article>
       <article><span>0.11.0</span><h2>Task IDs on board cards</h2><p>Each card shows its Nagare ID in a small tinted badge, so you can find it by number.</p></article>

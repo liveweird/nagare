@@ -20,6 +20,7 @@ function parseCards(source: string): StructuredImportCard[] {
     refs.add(card.ref);
     if (typeof card.title !== "string" || !card.title.trim()) throw new Error(`Card ${index + 1} needs a title.`);
     if (card.status !== undefined && !STATUSES.includes(card.status as typeof STATUSES[number])) throw new Error(`Card ${index + 1} has an unknown status.`);
+    if (card.focused !== undefined && typeof card.focused !== "boolean") throw new Error(`Card ${index + 1} must set Focus to true or false.`);
     if (card.externalId !== undefined && card.externalId !== null && (typeof card.externalId !== "string" || card.externalId.length < 1 || card.externalId.length > 200)) throw new Error(`Card ${index + 1} has an invalid external ID.`);
     let checklist: StructuredImportCard["checklist"];
     if (card.checklist !== undefined) {
@@ -44,8 +45,8 @@ function parseCards(source: string): StructuredImportCard[] {
       flatten(card.checklist as ChecklistInput[], 0);
       checklist = ordered;
     }
-    const { ref, title, lane, description, tags, status, completed, externalId, archived, parentRef, prerequisites } = card;
-    return { ref, title, lane, description, tags, status, completed, externalId, archived, parentRef, prerequisites, checklist } as StructuredImportCard;
+    const { ref, title, lane, description, tags, focused, status, completed, externalId, archived, parentRef, prerequisites } = card;
+    return { ref, title, lane, description, tags, focused, status, completed, externalId, archived, parentRef, prerequisites, checklist } as StructuredImportCard;
   });
 }
 

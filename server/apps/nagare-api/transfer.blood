@@ -14,6 +14,7 @@ priv struct StructuredCardInput {
     lane: Option<str>,
     description: Option<str>,
     tags: Option<Vec<str>>,
+    focused: Option<bool>,
     status: Option<str>,
     completed: Option<bool>,
     @std.Json(rename: "externalId") external_id: Option<str>,
@@ -52,7 +53,7 @@ priv struct StructuredEdge { from: u64, to: u64 }
 
 priv enum StructuredImportResult {
     Created(Vec<str>), Repeated(Vec<str>), ProjectMissing, RequestConflict,
-    ExternalIdTaken, ReleaseApprovalRequired, ReceiptCorrupt,
+    ExternalIdTaken, ReleaseApprovalRequired, FocusOwnerRequired, ReceiptCorrupt,
 }
 
 pub fn structured_import_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -71,6 +72,7 @@ pub fn structured_import_handler(principal: Principal, req: http.Request) -> htt
         .RequestConflict => conflict("import-request-conflict", "requestId was already used for a different import"),
         .ExternalIdTaken => conflict("external-id-taken", "A card in this project already uses an external ID"),
         .ReleaseApprovalRequired => forbidden("Only the owner can import a card into Release"),
+        .FocusOwnerRequired => forbidden("Only the owner can import a focused card"),
         .ReceiptCorrupt => http.Response.status_problem(500),
     }
 }
@@ -118,6 +120,7 @@ priv fn validate_structured_cards(cards: Vec<StructuredCardInput>) -> Option<Vec
         }
         result.push(StructuredCardInput {
             reference: card.reference, title, lane: .Some(lane), description: .Some(description), tags: .Some(tags),
+            focused: card.focused,
             status: .Some(status.clone()), completed: .Some(status == "done"), external_id: card.external_id,
             archived: .Some(card.archived ?? false), parent_ref: card.parent_ref, prerequisites: .Some(normalized_prerequisites), checklist: .Some(normalized_checklist), children: .None,
         })
@@ -169,11 +172,18 @@ priv fn structured_has_cycle(count: u64, edges: Vec<StructuredEdge>) -> bool {
     removed != count
 }
 
+priv fn structured_receipt_payload(payload_json: str) -> sql.Query {
+    // Omit default Focus values so requests still match receipts saved before Focus was added.
+    sql"(SELECT jsonb_agg(CASE WHEN item->'focused' = 'true'::jsonb THEN item ELSE item - 'focused' END ORDER BY ordinal)
+        FROM jsonb_array_elements(CAST($payload_json AS jsonb)) WITH ORDINALITY AS cards(item, ordinal))"
+}
+
 priv fn insert_structured_cards(project: str, request_id: str, payload_json: str, cards: Vec<StructuredCardInput>, actor: Actor) -> StructuredImportResult needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> StructuredImportResult {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
-        let receipt: Option<StructuredReceiptRow> = tx.query_opt<StructuredReceiptRow>(sql"SELECT payload = CAST($payload_json AS jsonb) AS payload_matches, card_ids::text AS card_ids_json FROM structured_imports WHERE project_id = $pid AND request_id = $request_id")?
+        let payload = structured_receipt_payload(payload_json)
+        let receipt: Option<StructuredReceiptRow> = tx.query_opt<StructuredReceiptRow>(sql"SELECT payload = ${payload} AS payload_matches, card_ids::text AS card_ids_json FROM structured_imports WHERE project_id = $pid AND request_id = $request_id")?
         if receipt is .Some(row) {
             if !row.payload_matches { return .RequestConflict }
             let ids: Vec<str> = try { std.json.decode<Vec<str>>(row.card_ids_json)? } catch { std.json.Bad { .. } => return .ReceiptCorrupt }
@@ -182,6 +192,7 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
         if actor != .Owner {
             for card in cards {
                 if card.status == .Some("releasing") { return .ReleaseApprovalRequired }
+                if card.focused ?? false { return .FocusOwnerRequired }
             }
         }
         for card in cards {
@@ -199,10 +210,11 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
             let lane = card.lane ?? "General"
             let description = card.description ?? ""
             let tags_json = std.json.encode(card.tags ?? [])
+            let focused = card.focused ?? false
             let external_id = card.external_id
             let archived = card.archived ?? false
             let rank: i64 = tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND archived_at IS NULL")?
-            let id: i64 = tx.scalar<i64>(sql"INSERT INTO cards (project_id, title, lane, description, tags, external_id, status, rank, version, archived_at) VALUES ($pid, $title, $lane, $description, CAST($tags_json AS jsonb), $external_id::text, $status, $rank, 1, CASE WHEN $archived THEN clock_timestamp() ELSE NULL END) RETURNING id")?
+            let id: i64 = tx.scalar<i64>(sql"INSERT INTO cards (project_id, title, lane, description, tags, focused, external_id, status, rank, version, archived_at) VALUES ($pid, $title, $lane, $description, CAST($tags_json AS jsonb), $focused, $external_id::text, $status, $rank, 1, CASE WHEN $archived THEN clock_timestamp() ELSE NULL END) RETURNING id")?
             let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'created', $by, $status)")?
             if archived { let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'archived', $by, 'imported archived')")? }
             ids.push(id)
@@ -231,7 +243,7 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
             }
         }
         let card_ids_json = std.json.encode(card_ids)
-        let _ = tx.exec(sql"INSERT INTO structured_imports (project_id, request_id, payload, card_ids) VALUES ($pid, $request_id, CAST($payload_json AS jsonb), CAST($card_ids_json AS jsonb))")?
+        let _ = tx.exec(sql"INSERT INTO structured_imports (project_id, request_id, payload, card_ids) VALUES ($pid, $request_id, ${payload}, CAST($card_ids_json AS jsonb))")?
         .Created(card_ids)
     })?
 }
@@ -256,6 +268,7 @@ priv struct ExportCard {
     lane: str,
     description: str,
     tags: Vec<str>,
+    focused: bool,
     status: str,
     completed: bool,
     @std.Json(rename: "externalId") external_id: Option<str>,
@@ -320,7 +333,7 @@ pub fn export_project_handler(principal: Principal, req: http.Request) -> http.R
         ) AS ordered_lanes), '[]'::json),
         'cards', COALESCE((SELECT json_agg(json_build_object(
             'ref', c.id::text, 'id', c.id::text, 'title', c.title, 'lane', c.lane,
-            'description', c.description, 'tags', c.tags, 'status', c.status,
+            'description', c.description, 'tags', c.tags, 'focused', c.focused, 'status', c.status,
             'completed', c.status = 'done', 'externalId', c.external_id,
             'archived', c.archived_at IS NOT NULL,
             'parentRef', (SELECT cp.parent_id::text FROM card_parent cp WHERE cp.child_id = c.id),

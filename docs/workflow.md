@@ -20,6 +20,8 @@ The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PRO
 
 Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are stored as text and rendered as Markdown in the browser’s details panel. Tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
 
+The owner can toggle **Focus** from card details. The star on the board marks favourites without changing rank or status. Focus is included in project exports and can be set when the owner imports structured cards.
+
 **Status history** shows each recorded workflow visit in chronological order. Each bar shares the same time axis, with its duration next to the status. Returning to a status adds another row. The current row updates while the card is open.
 
 ## Relationships and checklists
@@ -52,7 +54,11 @@ Lane order is saved per project. A merge moves all active cards from one lane to
 
 ## Browse the project
 
-**Project tools** opens a short overview, search, recent changes, and lane controls. Search matches literal text in titles, descriptions, lanes, and tags. Status, lane, and tag filters narrow the results. Search returns active cards and uses a `nextBefore` cursor for more results.
+Open **Search** on the board to filter active cards by title, description, status, lane, tag, flags, and time since the last change. A card must satisfy every populated criterion, including an exact match for the selected tag and all selected flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** restores the whole board or the current lane.
+
+The app-wide **Requires attention** flag matches an open blocking attention request. **Focus** matches a card marked by the owner. A card can have both flags.
+
+**Project tools** opens the overview, changes, lane controls, and column colors. The search API and MCP tool still provide paginated literal text search for programmatic callers.
 
 Changes lists recorded card and lane activity. The owner can open archived cards from the feed. Agents see a brief record when a card leaves the active board. To poll through MCP, use the saved event ID as `after` and follow `nextBefore` for the older pages. Save the first page’s `latestEventId` after reading all pages in that poll.
 

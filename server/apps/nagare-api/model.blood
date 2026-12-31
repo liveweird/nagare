@@ -70,6 +70,7 @@ pub struct CardResponse {
     pub lane: str,
     pub description: str,
     pub tags: Vec<str>,
+    pub focused: bool,
     pub status: str,
     pub rank: i64,
     pub version: i64,
@@ -147,6 +148,7 @@ pub struct CardRow {
     pub prerequisites_json: str,
     pub dependents_json: str,
     pub checklist_json: str,
+    pub focused: bool,
     pub agent_run_json: Option<str>,
     pub agent_usage_json: str,
 }
@@ -198,7 +200,7 @@ pub fn card_response(row: CardRow) -> Option<CardResponse> {
     }
     .Some(CardResponse {
         id: "${row.id}", external_id: row.external_id.clone(), title: row.title.clone(), lane: row.lane.clone(),
-        description: row.description.clone(), tags,
+        description: row.description.clone(), tags, focused: row.focused,
         status: row.status.clone(),
         rank: row.rank, version: row.version, comment_count: row.comment_count, archived_at: row.archived_at.clone(),
         status_since: row.status_since.clone(), updated_at: row.updated_at.clone(), attention,
