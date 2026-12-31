@@ -5,7 +5,7 @@ namespace nagare_api
 priv const CARD_COLUMNS: str = "c.id, c.external_id, c.title, c.lane, c.description, c.tags::text AS tags_json, c.status, c.rank, c.version, (SELECT COUNT(*) FROM card_comments AS cc WHERE cc.card_id = c.id) AS comment_count, to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS archived_at, to_char(c.status_since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS status_since, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, a.question, a.blocking, a.requested_by, r.answer AS last_answer, (SELECT json_build_object('id', p.id::text, 'title', p.title, 'status', p.status, 'archived', p.archived_at IS NOT NULL, 'blocking', false)::text FROM card_parent AS cp JOIN cards AS p ON p.id = cp.parent_id WHERE cp.child_id = c.id) AS parent_json, COALESCE((SELECT json_agg(json_build_object('id', ch.id::text, 'title', ch.title, 'status', ch.status, 'archived', ch.archived_at IS NOT NULL, 'blocking', false) ORDER BY ch.id)::text FROM card_parent AS cp JOIN cards AS ch ON ch.id = cp.child_id WHERE cp.parent_id = c.id), '[]') AS children_json, COALESCE((SELECT json_agg(json_build_object('id', pre.id::text, 'title', pre.title, 'status', pre.status, 'archived', pre.archived_at IS NOT NULL, 'blocking', link.blocking) ORDER BY pre.id)::text FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id), '[]') AS prerequisites_json, COALESCE((SELECT json_agg(json_build_object('id', dep.id::text, 'title', dep.title, 'status', dep.status, 'archived', dep.archived_at IS NOT NULL, 'blocking', link.blocking) ORDER BY dep.id)::text FROM card_prerequisites AS link JOIN cards AS dep ON dep.id = link.card_id WHERE link.prerequisite_id = c.id), '[]') AS dependents_json, COALESCE((SELECT json_agg(json_build_object('id', item.id::text, 'text', item.text, 'checked', item.checked, 'depth', item.depth) ORDER BY item.id)::text FROM card_checklist AS item WHERE item.card_id = c.id), '[]') AS checklist_json"
 
 priv fn card_columns() -> sql.Query {
-    sql"${sql.frag(CARD_COLUMNS)}, ${agent_run_columns()}"
+    sql"${sql.frag(CARD_COLUMNS)}, c.focused, ${agent_run_columns()}"
 }
 
 priv fn card_joins() -> sql.Query {
@@ -278,6 +278,7 @@ pub struct CardPatch {
     pub lane: Option<str>,
     pub description: Option<str>,
     pub tags: Option<Vec<str>>,
+    pub focused: Option<bool>,
 }
 
 pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, actor: Actor, _now: i64) -> DetailsChange needs { sql.Db } fails { sql.Error } {
@@ -288,7 +289,7 @@ pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, ac
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
-        let detail = patch_field_names(patch.title is .Some, patch.lane is .Some, patch.description is .Some, patch.tags is .Some)
+        let detail = patch_field_names(patch.title is .Some, patch.lane is .Some, patch.description is .Some, patch.tags is .Some, patch.focused is .Some)
         let title = patch.title ?? card.title
         let lane = patch.lane ?? card.lane
         let description = patch.description ?? card.description
@@ -296,7 +297,8 @@ pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, ac
             .Some(tags) => std.json.encode(tags),
             .None => card.tags_json,
         }
-        let changed_count = tx.exec(sql"UPDATE cards SET title = $title, lane = $lane, description = $description, tags = CAST($tags_json AS jsonb), version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE project_id = $pid AND id = $id AND archived_at IS NULL")?
+        let focused = patch.focused ?? card.focused
+        let changed_count = tx.exec(sql"UPDATE cards SET title = $title, lane = $lane, description = $description, tags = CAST($tags_json AS jsonb), focused = $focused, version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND id = $id AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
         let by = actor_name(actor)
         let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'details_updated', $by, $detail)")?
@@ -305,12 +307,13 @@ pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, ac
     })?
 }
 
-priv fn patch_field_names(has_title: bool, has_lane: bool, has_description: bool, has_tags: bool) -> str {
+priv fn patch_field_names(has_title: bool, has_lane: bool, has_description: bool, has_tags: bool, has_focused: bool) -> str {
     let fields = ""
     if has_title { std.text.push(mut fields, "title") }
     if has_lane { append_patch_field(mut fields, "lane") }
     if has_description { append_patch_field(mut fields, "description") }
     if has_tags { append_patch_field(mut fields, "tags") }
+    if has_focused { append_patch_field(mut fields, "focused") }
     fields
 }
 

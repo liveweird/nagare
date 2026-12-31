@@ -159,29 +159,42 @@ test("board and task links survive history navigation, reload, and a fresh sign-
     await expect(taskId).toBeVisible();
     const cardColors = () => tile.evaluate((element) => {
         const canvas = document.createElement("canvas").getContext("2d");
-        const luminance = (color) => {
+        const rgb = (color) => {
+            canvas.clearRect(0, 0, 1, 1);
             canvas.fillStyle = color;
             canvas.fillRect(0, 0, 1, 1);
-            return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => value / 255)
+            return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+        };
+        const luminance = (color) =>
+            rgb(color).map((value) => value / 255)
                 .map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
                 .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+        const difference = (color, surface) => {
+            const base = rgb(surface);
+            return Math.hypot(...rgb(color).map((channel, index) => channel - base[index]));
         };
-        const background = getComputedStyle(element).backgroundColor;
+        const cell = getComputedStyle(element.closest(".swimlane-cell"));
+        const card = getComputedStyle(element);
+        const background = card.backgroundColor;
+        const laneBackground = cell.backgroundColor;
         const backdrop = luminance(background);
         const contrast = (foreground, background) => (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
         const badge = getComputedStyle(element.querySelector(".card-id"));
         return {
             background,
+            laneBackground,
+            cardTint: difference(background, card.getPropertyValue("--surface-raised")),
+            laneTint: difference(laneBackground, cell.getPropertyValue("--surface")),
             titleContrast: contrast(luminance(getComputedStyle(element.querySelector("a")).color), backdrop),
             metadataContrast: contrast(luminance(getComputedStyle(element.querySelector("footer")).color), backdrop),
             idContrast: contrast(luminance(badge.color), luminance(badge.backgroundColor)),
             idBackground: badge.backgroundColor,
         };
     });
-    const lightDefault = (await cardColors()).background;
+    const lightDefault = await cardColors();
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(page.locator("html")).toHaveAttribute("data-appearance", "dark");
-    const darkDefault = (await cardColors()).background;
+    const darkDefault = await cardColors();
     await page.emulateMedia({ colorScheme: "light" });
     await page.getByRole("button", { name: "Project tools" }).click();
     const projectTools = page.getByRole("dialog", { name: `${board.name} tools` });
@@ -190,11 +203,14 @@ test("board and task links survive history navigation, reload, and a fresh sign-
     await projectTools.getByRole("button", { name: "Close project tools" }).click();
     const newColumn = page.locator(".swimlane-status.status-new");
     await expect(newColumn).toHaveAttribute("data-column-color", "green");
-    for (const [mode, defaultBackground] of [["light", lightDefault], ["dark", darkDefault]]) {
+    for (const [mode, defaults] of [["light", lightDefault], ["dark", darkDefault]]) {
         await page.emulateMedia({ colorScheme: mode });
         await expect(page.locator("html")).toHaveAttribute("data-appearance", mode);
         const colors = await cardColors();
-        expect(colors.background).not.toBe(defaultBackground);
+        expect(colors.background).not.toBe(defaults.background);
+        expect(colors.laneBackground).not.toBe(defaults.laneBackground);
+        expect(colors.laneTint).toBeGreaterThan(0);
+        expect(colors.laneTint).toBeLessThan(colors.cardTint);
         expect(colors.titleContrast).toBeGreaterThanOrEqual(4.5);
         expect(colors.metadataContrast).toBeGreaterThanOrEqual(4.5);
         expect(colors.idContrast).toBeGreaterThanOrEqual(4.5);
@@ -222,7 +238,7 @@ test("board and task links survive history navigation, reload, and a fresh sign-
     await expect(page).toHaveURL(origin + cardPath);
     await expect(details).toBeVisible();
     await expect(newColumn).toHaveAttribute("data-column-color", "green");
-    await expect(tile).not.toHaveCSS("background-color", darkDefault);
+    await expect(tile).not.toHaveCSS("background-color", darkDefault.background);
 
     const direct = await context.newPage();
     try {
@@ -238,7 +254,8 @@ test("board and task links survive history navigation, reload, and a fresh sign-
 
     await details.getByRole("combobox", { name: "Status", exact: true }).selectOption("accepted");
     await details.getByRole("button", { name: "Move card", exact: true }).click();
-    await expect(tile).toHaveCSS("background-color", darkDefault);
+    await expect(tile).toHaveCSS("background-color", darkDefault.background);
+    expect((await cardColors()).laneBackground).toBe(darkDefault.laneBackground);
 });
 
 test("full-screen card details keep the draft, trap focus, and restore the board", async ({ page, request }) => {
@@ -801,9 +818,19 @@ test("dragging cards within a status persists rank across board views and tabs",
         await openOwnerBoard(observer, url);
         await grouping(observer).click();
         await expect(flatOrder(observer)).toHaveText(["A1", "B1", "A2", "B2", "A3", "B3"]);
+        const search = page.getByRole("button", { name: "Search", exact: true });
+        const filters = page.getByRole("region", { name: "Board search filters" });
+        await search.click();
+        await filters.locator("summary").filter({ hasText: "Lanes" }).click();
+        await filters.getByRole("checkbox", { name: "Alpha", exact: true }).check();
+        await search.click();
+        await expect(tile(ids[5])).toHaveCount(0);
         await drag(ids[0], ids[4], "after", ids[5]);
         await expect(flatOrder(observer)).toHaveText(["B1", "A2", "B2", "A3", "A1", "B3"]);
 
+        await search.click();
+        await filters.getByRole("button", { name: "Clear filters", exact: true }).click();
+        await search.click();
         await grouping(page).click();
         await expect(flatOrder(page)).toHaveText(["B1", "A2", "B2", "A3", "A1", "B3"]);
         await drag(ids[5], ids[1], "before", ids[1]);
@@ -1229,37 +1256,280 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Browser workflow check tools" });
     await expect(dialog.getByText("Active cards", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Browse recent changes" })).toHaveCount(0);
     const navigation = dialog.getByRole("navigation", { name: "Project tools" });
-    await navigation.getByRole("button", { name: "Search", exact: true }).click();
-    await dialog.getByLabel("Keywords", { exact: true }).fill("release time");
-    await dialog.getByRole("button", { name: "Search", exact: true }).last().click();
-    await dialog.getByRole("button", { name: /^Confirm release time/ }).click();
+    await expect(navigation.getByRole("button", { name: "Search", exact: true })).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Close project tools", exact: true }).click();
+    const search = page.getByRole("button", { name: "Search", exact: true });
+    await search.click();
+    const searchPanel = page.getByRole("region", { name: "Board search filters" });
+    await searchPanel.getByRole("searchbox", { name: "Title", exact: true }).fill("release time");
+    await page.getByRole("link", { name: "Open Confirm release time", exact: true }).click();
     await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
+    await searchPanel.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await search.click();
 
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
     await navigation.getByRole("button", { name: "Lanes", exact: true }).click();
-    const order = dialog.locator("form").filter({ has: page.getByRole("heading", { name: "Reorder a lane" }) });
-    await order.getByRole("combobox", { name: "Lane", exact: true }).selectOption("Engineering");
-    await order.getByRole("combobox", { name: "Place before", exact: true }).selectOption("Delivery");
-    await order.getByRole("button", { name: "Reorder lane", exact: true }).click();
-    await expect(dialog.locator(".lane-order-list li")).toHaveText(["Engineering", "Delivery"]);
-    const splitLane = dialog.locator("form").filter({ has: page.getByRole("heading", { name: "Split cards into a new lane" }) });
-    await splitLane.getByRole("combobox", { name: "Source lane", exact: true }).selectOption("Delivery");
-    await splitLane.getByLabel("New lane", { exact: true }).fill("Timing");
-    await splitLane.getByRole("checkbox", { name: "Confirm release time", exact: true }).check();
-    await splitLane.getByRole("button", { name: "Split lane", exact: true }).click();
-    await expect(dialog.locator(".lane-order-list li")).toHaveText(["Engineering", "Delivery", "Timing"]);
-    const mergeLane = dialog.locator("form").filter({ has: page.getByRole("heading", { name: "Merge lanes", exact: true }) });
-    await mergeLane.getByRole("combobox", { name: "Source lane", exact: true }).selectOption("Timing");
-    await mergeLane.getByRole("combobox", { name: "Target lane", exact: true }).selectOption("Engineering");
-    await mergeLane.getByRole("button", { name: "Merge lane", exact: true }).click();
-    await expect(dialog.locator(".lane-order-list li")).toHaveText(["Engineering", "Delivery"]);
-    await expect(mergeLane.getByRole("combobox", { name: "Source lane", exact: true })).toHaveValue("Engineering");
-    await expect(mergeLane.getByRole("combobox", { name: "Target lane", exact: true })).toHaveValue("");
+    const laneList = dialog.getByRole("list", { name: "Lane order" });
+    const laneNames = laneList.locator(".lane-row-name");
+    const engineering = laneList.locator('[data-lane="Engineering"]');
+    const delivery = laneList.locator('[data-lane="Delivery"]');
+    await expect(laneNames).toHaveText(["Delivery", "Engineering"]);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const dragEngineeringAboveDelivery = async () => {
+        const grip = engineering.locator(".lane-drag-handle");
+        await expect(engineering).not.toHaveAttribute("data-dragged");
+        await grip.hover();
+        const handle = await grip.boundingBox();
+        const target = await delivery.boundingBox();
+        await page.mouse.down();
+        await page.mouse.move(handle.x + handle.width / 2, target.y + target.height / 4, { steps: 8 });
+        await expect(engineering).toHaveAttribute("data-dragged", "true");
+        await expect(delivery).toHaveAttribute("data-drop", "before");
+    };
+    await dragEngineeringAboveDelivery();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+    await expect(delivery).not.toHaveAttribute("data-drop");
+    await expect(laneNames).toHaveText(["Delivery", "Engineering"]);
+    const reorderRequested = Promise.withResolvers();
+    const finishReorder = Promise.withResolvers();
+    await page.route("**/lanes/reorder", async (route) => {
+        reorderRequested.resolve();
+        await finishReorder.promise;
+        await route.continue();
+    }, { times: 1 });
+    try {
+        await dragEngineeringAboveDelivery();
+        await page.mouse.up();
+        await reorderRequested.promise;
+        await expect(delivery).not.toHaveAttribute("data-drop");
+        await expect(engineering).toHaveAttribute("data-dragged", "true");
+        await expect(laneNames).toHaveText(["Delivery", "Engineering"]);
+        const target = await delivery.boundingBox();
+        expect((await engineering.boundingBox()).y).toBeLessThan(target.y + target.height / 2);
+    } finally {
+        finishReorder.resolve();
+    }
+    await expect(laneNames).toHaveText(["Engineering", "Delivery"]);
+
+    const moveDown = engineering.getByRole("button", { name: "Move Engineering down", exact: true });
+    await moveDown.focus();
+    await page.keyboard.press("Enter");
+    await expect(laneNames).toHaveText(["Delivery", "Engineering"]);
+    await expect(engineering.getByRole("button", { name: /Move Engineering (up|down)/ }).and(page.locator(":focus"))).toHaveCount(1);
+    await engineering.getByRole("button", { name: "Move Engineering up", exact: true }).click();
+    await expect(laneNames).toHaveText(["Engineering", "Delivery"]);
+
+    await page.setViewportSize({ width: 390, height: 700 });
+    const timingName = "Timing" + "x".repeat(74);
+    await dialog.getByRole("button", { name: "Split Delivery", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "New lane", exact: true }).fill(timingName);
+    await dialog.getByRole("checkbox", { name: "Confirm release time", exact: true }).check();
+    await expect(dialog.getByRole("checkbox", { name: "Plan the release", exact: true })).not.toBeChecked();
+    expect(await laneList.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
+    await dialog.getByRole("button", { name: "Split lane", exact: true }).click();
+    await expect(laneNames).toHaveText(["Engineering", "Delivery", timingName]);
+
+    await engineering.getByRole("button", { name: "Merge into Engineering", exact: true }).click();
+    const timing = laneList.locator(`[data-lane="${timingName}"]`);
+    await timing.getByRole("checkbox").check();
+    await expect(laneNames).toHaveText(["Engineering", "Delivery", timingName]);
+    const confirmMerge = dialog.getByRole("button", { name: "Confirm merge", exact: true });
+    expect(await dialog.locator(".project-tools-body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
+
+    const newCard = await request.post(`${origin}/api/v1/projects/${boardProject.slug}/cards`, {
+        headers: ownerHeaders,
+        data: { title: "Concurrent work in Engineering", lane: "Engineering" },
+    });
+    expect(newCard.status()).toBe(201);
+    await confirmMerge.click();
+    await expect(dialog.getByRole("alert")).toContainText("The project changed");
+    await expect(timing.getByRole("checkbox")).toBeChecked();
+    await dialog.getByRole("button", { name: "Reload lanes", exact: true }).click();
+    await expect(timing.getByRole("checkbox")).toBeChecked();
+    await confirmMerge.click();
+    await expect(laneNames).toHaveText(["Engineering", "Delivery"]);
+    const cardsAfterMerge = await request.get(`${origin}/api/v1/projects/${boardProject.slug}/cards`, { headers: ownerHeaders });
+    const { cards: updatedCards } = await cardsAfterMerge.json();
+    expect(updatedCards.find((card) => card.title === "Confirm release time").lane).toBe("Engineering");
+    expect(updatedCards.find((card) => card.title === "Plan the release").lane).toBe("Delivery");
+    await page.setViewportSize({ width: 1280, height: 800 });
     await navigation.getByRole("button", { name: "Changes", exact: true }).click();
-    await expect(dialog.getByText("Delivery → Timing (1 card)", { exact: true })).toBeVisible();
+    await expect(dialog.getByText(`Delivery → ${timingName} (1 card)`, { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Close project tools", exact: true }).click();
     await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
+});
+
+test("board search combines task fields, multiple selections, flags, and relative time", async ({ page, request }) => {
+    const board = { slug: "browser-board-search", name: "Board search check" };
+    const projectUrl = `${origin}/api/v1/projects/${board.slug}`;
+    const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board });
+    expect(created.status()).toBe(201);
+    const rolledOut = { title: "Release handbook", lane: "Delivery", status: "ready", description: "Customer rollout", tags: ["urgent", "docs"] };
+    const reviewed = { title: "Release guide", lane: "Design", status: "accepted", description: "Customer rollout", tags: ["urgent", "docs-v2"] };
+    const imported = await request.post(projectUrl + "/imports/structured", {
+        headers: ownerHeaders,
+        data: { requestId: "browser-board-search", cards: [
+            { ...rolledOut, ref: "handbook" },
+            { ...reviewed, ref: "guide" },
+            { ...rolledOut, ref: "draft", title: "Release checklist", description: "Internal cleanup" },
+            { ...rolledOut, ref: "other", title: "Partner handbook", description: "Release customer rollout" },
+            { ...rolledOut, ref: "finished", title: "Release archive", lane: "Operations", status: "done" },
+        ] },
+    });
+    expect(imported.status()).toBe(201);
+    const { cardIds: [first, second] } = await imported.json();
+    for (const [id, blocking] of [[first, true], [second, false]]) {
+        const response = await request.post(`${projectUrl}/cards/${id}/attention`, {
+            headers: ownerHeaders,
+            data: { expectedVersion: 1, question: "Can you confirm the schedule?", blocking },
+        });
+        expect(response.status()).toBe(200);
+    }
+
+    await openOwnerBoard(page, `${origin}/boards/${board.slug}`);
+    const cardLink = (title) => page.getByRole("link", { name: `Open ${title}`, exact: true });
+    const handbook = cardLink(rolledOut.title);
+    const guide = cardLink(reviewed.title);
+    await handbook.click();
+    const details = page.getByRole("complementary", { name: `Card details: ${rolledOut.title}` });
+    const focus = details.getByRole("button", { name: "Focus", exact: true });
+    await expect(focus).toHaveAttribute("aria-pressed", "false");
+    await focus.click();
+    await expect(focus).toHaveAttribute("aria-pressed", "true");
+    const tile = page.locator(".board-card").filter({ has: handbook });
+    await expect(tile.getByText("Focus", { exact: true })).toBeVisible();
+    await expect(tile.getByText("Blocked", { exact: true })).toBeVisible();
+    await page.reload();
+    await signInOwner(page);
+    await expect(focus).toHaveAttribute("aria-pressed", "true");
+    await details.getByRole("button", { name: "Close card details", exact: true }).click();
+
+    const toggle = page.getByRole("button", { name: "Search", exact: true });
+    await toggle.click();
+    const panel = page.getByRole("region", { name: "Board search filters" });
+    const choices = async (label) => {
+        const summary = panel.locator("summary").filter({ hasText: label });
+        await summary.click();
+        return panel.getByRole("group", { name: label, exact: true });
+    };
+    await panel.getByRole("searchbox", { name: "Title", exact: true }).fill("release");
+    await panel.getByRole("searchbox", { name: "Description", exact: true }).fill("CUSTOMER rollout");
+    await expect(cardLink("Release checklist")).toHaveCount(0);
+    await expect(cardLink("Partner handbook")).toHaveCount(0);
+    await expect(cardLink("Release archive")).toBeVisible();
+
+    const statuses = await choices("Statuses");
+    await statuses.getByRole("checkbox", { name: "Ready", exact: true }).check();
+    await statuses.getByRole("checkbox", { name: "Accepted", exact: true }).check();
+    await expect(cardLink("Release archive")).toHaveCount(0);
+    await expect(guide).toBeVisible();
+    const lanes = await choices("Lanes");
+    await lanes.getByRole("checkbox", { name: "Design", exact: true }).check();
+    await expect(handbook).toHaveCount(0);
+    await lanes.getByRole("checkbox", { name: "Delivery", exact: true }).check();
+    await expect(handbook).toBeVisible();
+    await expect(guide).toBeVisible();
+
+    const tag = panel.getByRole("combobox", { name: "Tag", exact: true });
+    await tag.selectOption("urgent");
+    await expect(handbook).toBeVisible();
+    await expect(guide).toBeVisible();
+    await tag.selectOption("docs");
+    await expect(handbook).toBeVisible();
+    await expect(guide).toHaveCount(0);
+    await tag.selectOption("docs-v2");
+    await expect(handbook).toHaveCount(0);
+    await expect(guide).toBeVisible();
+    await tag.selectOption("");
+    await expect(handbook).toBeVisible();
+    const flags = await choices("Flags");
+    await flags.getByRole("checkbox", { name: "Requires attention", exact: true }).check();
+    await expect(guide).toHaveCount(0);
+    await flags.getByRole("checkbox", { name: "Focus", exact: true }).check();
+    await expect(handbook).toBeVisible();
+
+    await page.clock.setFixedTime(new Date(Date.now() + 2 * 60 * 60 * 1_000));
+    const amount = panel.getByRole("spinbutton", { name: "Changed in the last", exact: true });
+    await amount.fill("1");
+    await expect(page.getByRole("status").filter({ hasText: "No matching cards" })).toBeVisible();
+    const unit = panel.getByRole("combobox", { name: "Time unit", exact: true });
+    await unit.selectOption("hours");
+    await amount.fill("3");
+    await expect(handbook).toBeVisible();
+    await unit.selectOption("days");
+    await amount.fill("1");
+    await expect(handbook).toBeVisible();
+    await amount.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(toggle).toBeFocused();
+    await expect(handbook).toBeVisible();
+
+    await page.getByRole("button", { name: "Group by lane" }).click();
+    await expect(handbook).toBeVisible();
+    await page.getByRole("button", { name: "Group by lane" }).click();
+    await page.getByRole("link", { name: "Delivery", exact: true }).click();
+    await expect(handbook).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 700 });
+    await expect(handbook).toBeVisible();
+    await handbook.click();
+    await focus.click();
+    await expect(focus).toHaveAttribute("aria-pressed", "false");
+    await details.getByRole("button", { name: "Close card details", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "No matching cards" })).toBeVisible();
+    await toggle.click();
+    await panel.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(handbook).toBeVisible();
+    await expect(cardLink("Release checklist")).toBeVisible();
+    await expect(tile.getByText("Focus", { exact: true })).toHaveCount(0);
+    await expect(guide).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 450 });
+    await page.getByRole("button", { name: "Add card", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Card title", exact: true })).toBeVisible();
+    expect(await page.locator(".board-scroll").evaluate((scroll) => scroll.clientHeight)).toBeGreaterThan(40);
+});
+
+test("touch dragging scrolls a long lane list and can drop at the end", async ({ page, context, request }) => {
+    const board = { slug: "browser-touch-lanes", name: "Touch lanes board" };
+    const response = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board });
+    expect(response.status()).toBe(201);
+    const lanes = Array.from({ length: 20 }, (_, index) => `Lane ${String(index + 1).padStart(2, "0")}`);
+    const imported = await request.post(`${origin}/api/v1/projects/${board.slug}/imports/structured`, {
+        headers: ownerHeaders,
+        data: {
+            requestId: "browser-touch-lanes",
+            cards: lanes.map((lane, index) => ({ ref: `touch-lane-${index}`, title: `Card for ${lane}`, lane })),
+        },
+    });
+    expect(imported.status()).toBe(201);
+    await page.setViewportSize({ width: 390, height: 660 });
+    await openOwnerBoard(page, `${origin}/boards/${board.slug}`);
+    await page.getByRole("button", { name: "Project tools", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `${board.name} tools` });
+    await dialog.getByRole("button", { name: "Lanes", exact: true }).click();
+    const names = dialog.getByRole("list", { name: "Lane order" }).locator(".lane-row-name");
+    await expect(names).toHaveText(lanes);
+
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const scroller = dialog.locator(".project-tools-body");
+    const max = await scroller.evaluate((body) => body.scrollHeight - body.clientHeight);
+    expect(max).toBeGreaterThan(200);
+    const bounds = await scroller.boundingBox();
+    const handle = await dialog.locator(".lane-drag-handle").first().boundingBox();
+    const x = handle.x + handle.width / 2;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: handle.y + handle.height / 2 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: bounds.y + bounds.height - 2 }] });
+    await expect(dialog.locator('[data-lane="Lane 20"]')).toHaveAttribute("data-drop", "after");
+    await expect.poll(() => scroller.evaluate((body) => body.scrollTop)).toBe(max);
+    expect(await scroller.evaluate((body) => body.scrollHeight - body.clientHeight)).toBe(max);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(names).toHaveText([...lanes.slice(1), lanes[0]]);
 });
 
 test("the owner imports structured cards and downloads their project at laptop width", async ({ page }) => {

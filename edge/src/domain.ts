@@ -83,6 +83,7 @@ export interface Card {
   lane: string;
   description: string;
   tags: string[];
+  focused?: boolean;
   commentCount: number;
   archivedAt: string | null;
   status: CardStatus;
@@ -123,6 +124,7 @@ export interface StructuredCardInput {
   lane?: string;
   description?: string;
   tags?: string[];
+  focused?: boolean;
   status?: CardStatus;
   completed?: boolean;
   externalId?: string | null;

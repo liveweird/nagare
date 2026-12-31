@@ -21,6 +21,7 @@ interface BoardGridProps {
   projectName: string;
   projectSlug: string;
   cards: Card[];
+  matchingCards?: Card[];
   lanes: string[];
   groupByLane?: boolean;
   focusLane?: string;
@@ -32,7 +33,7 @@ interface BoardGridProps {
   renderCard: (card: Card) => ReactNode;
 }
 
-export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane = true, focusLane, onOpenLane, showLines, selectedId, onMoveCard, onReorderCard, renderCard }: BoardGridProps) {
+export function BoardGrid({ projectName, projectSlug, cards, matchingCards, lanes, groupByLane = true, focusLane, onOpenLane, showLines, selectedId, onMoveCard, onReorderCard, renderCard }: BoardGridProps) {
   const [collapsedStatuses, setCollapsedStatuses] = useState(new Set(COLLAPSIBLE_STATUSES));
   const [collapsedLanes, setCollapsedLanes] = useState(new Set<string>());
   const [collapsedPiles, setCollapsedPiles] = useState(new Set<string>());
@@ -42,7 +43,9 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
   const columnColors = useColumnColors(projectSlug);
   const prefix = useId();
   const grouped = groupByLane || focusLane !== undefined;
-  const visibleCards = useMemo(() => focusLane === undefined ? cards : cards.filter((card) => card.lane === focusLane), [cards, focusLane]);
+  const filtered = matchingCards !== undefined;
+  const displayCards = matchingCards ?? cards;
+  const visibleCards = useMemo(() => focusLane === undefined ? displayCards : displayCards.filter((card) => card.lane === focusLane), [displayCards, focusLane]);
   const columns = useMemo(() => {
     const byStatus = new Map<Status, Map<string | null, Card[]>>();
     for (const card of visibleCards) {
@@ -88,8 +91,14 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
     }
   }
 
-  const groupedLanes = focusLane !== undefined ? [focusLane] : lanes.length > 0 ? lanes : ["General"];
+  const matchingLanes = filtered ? new Set(visibleCards.map((card) => card.lane)) : null;
+  const groupedLanes = focusLane !== undefined ? [focusLane]
+    : matchingLanes ? lanes.filter((lane) => matchingLanes.has(lane))
+    : lanes.length > 0 ? lanes : ["General"];
   const rows = grouped ? groupedLanes : [null];
+  const activeNarrowStatus = filtered && !columns.has(narrowStatus) ? STATUSES.find((status) => columns.has(status)) ?? narrowStatus : narrowStatus;
+  const canCollapseStatus = (status: Status) => COLLAPSIBLE_STATUSES.has(status) && (!filtered || !columns.has(status));
+  const isStatusCollapsed = (status: Status) => canCollapseStatus(status) && collapsedStatuses.has(status);
   const count = (status: Status) => Array.from(columns.get(status)?.values() ?? [])
     .reduce((total, pile) => total + pile.length, 0);
   const toggleStatus = (status: Status) => {
@@ -101,7 +110,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
     <div className="board-grid-frame">
       <div className="board-status-picker">
         <label htmlFor={`${prefix}-visible-status`}>Status</label>
-        <select id={`${prefix}-visible-status`} value={narrowStatus} onChange={(event) => {
+        <select id={`${prefix}-visible-status`} value={activeNarrowStatus} onChange={(event) => {
           const status = event.currentTarget.value as Status;
           setNarrowStatus(status);
           setCollapsedStatuses((previous) => {
@@ -110,24 +119,24 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
             return next;
           });
         }}>
-          {STATUSES.map((status) => <option key={status} value={status}>{STATUS_LABEL[status]} ({count(status)})</option>)}
+          {STATUSES.map((status) => <option key={status} value={status} disabled={filtered && columns.size > 0 && !columns.has(status)}>{STATUS_LABEL[status]} ({count(status)})</option>)}
         </select>
       </div>
       <BoardCardMotion key={projectSlug} projectName={projectName} cards={visibleCards}>
         <div
           className="swimlane-grid"
           data-lines={showLines || undefined}
-          data-hold-collapsed={collapsedStatuses.has("on_hold") || undefined}
-          data-done-collapsed={collapsedStatuses.has("done") || undefined}
+          data-hold-collapsed={isStatusCollapsed("on_hold") || undefined}
+          data-done-collapsed={isStatusCollapsed("done") || undefined}
         >
           <div className="swimlane-headings">
             {STATUSES.map((status) => {
-              const collapsed = collapsedStatuses.has(status);
+              const collapsed = isStatusCollapsed(status);
               return (
-                <header className={`swimlane-status status-${status}`} key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...drag.statusTarget(status)}>
+                <header className={`swimlane-status status-${status}`} key={status} data-column-color={columnColors[status]} data-narrow={activeNarrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...drag.statusTarget(status)}>
                   <h2 className={collapsed ? "sr-only" : undefined} id={`${prefix}-${status}`}>{STATUS_LABEL[status]}</h2>
                   {!collapsed && <span className="status-count">{count(status)}</span>}
-                  {COLLAPSIBLE_STATUSES.has(status) && (
+                  {canCollapseStatus(status) && (
                     <button
                       className="status-toggle"
                       aria-label={`${collapsed ? "Expand" : "Collapse"} ${STATUS_LABEL[status]}`}
@@ -143,17 +152,17 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
           </div>
           {rows.map((lane, index) => {
             const laneKey = lane === null ? undefined : laneStateKey(lane);
-            const expanded = laneKey === undefined || !collapsedLanes.has(laneKey);
+            const expanded = filtered || laneKey === undefined || !collapsedLanes.has(laneKey);
             const laneCount = lane === null ? 0 : visibleCards.filter((card) => card.lane === lane).length;
             const labelId = lane === null ? undefined : `${prefix}-lane-${index}`;
             return (
               <section className="swimlane" key={lane === null ? "ungrouped" : `lane:${lane}`} aria-labelledby={labelId}>
                 {lane !== null && laneKey !== undefined && <header className="swimlane-label">
                   <div className="swimlane-heading">
-                    <button type="button" aria-label={`${lane} ${laneCount}`} aria-expanded={expanded}
+                    {!filtered && <button type="button" aria-label={`${lane} ${laneCount}`} aria-expanded={expanded}
                       onClick={() => setCollapsedLanes((previous) => toggled(previous, laneKey))}>
                       <ChevronIcon />
-                    </button>
+                    </button>}
                     <h3 id={labelId}>{onOpenLane && focusLane === undefined
                       ? <a href={laneHref(projectSlug, lane)} onClick={(event) => followWorkspaceLink(event, () => onOpenLane(lane))}>{lane}</a>
                       : lane}</h3>
@@ -163,8 +172,8 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
                 {expanded && <div className="swimlane-cells">
                   {STATUSES.map((status) => {
                     const pile = columns.get(status)?.get(lane) ?? [];
-                    const collapsed = collapsedStatuses.has(status);
-                    const pileKey = lane !== null && pile.length > 1 ? pileStateKey(lane, status) : undefined;
+                    const collapsed = isStatusCollapsed(status);
+                    const pileKey = !filtered && lane !== null && pile.length > 1 ? pileStateKey(lane, status) : undefined;
                     const pileCollapsed = pileKey !== undefined && collapsedPiles.has(pileKey);
                     const renderedCards = collapsed ? [] : pileCollapsed ? pile.slice(0, 1) : pile;
                     const statusId = `${prefix}-${status}`;
@@ -180,7 +189,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane 
                       {pileCollapsed ? <><span aria-hidden="true">…</span> {hiddenCount} more</> : "Collapse"}
                     </button>;
                     return (
-                      <div className="swimlane-cell" key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined}
+                      <div className="swimlane-cell" key={status} data-column-color={columnColors[status]} data-narrow={activeNarrowStatus === status || undefined} data-collapsed={collapsed || undefined}
                         {...drag.pileTarget(status, lane ?? undefined, renderedCards)}
                         role={pile.length > 0 ? "group" : undefined}
                         aria-labelledby={pile.length > 0 ? (labelId ? `${labelId} ${statusId}` : statusId) : undefined}>

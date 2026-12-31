@@ -7,6 +7,7 @@ const response = await fetch("http://127.0.0.1:8080/api/v1/projects/" + project 
 });
 assert.equal(response.status, 200);
 const { cards } = await response.json();
+assert.equal(cards.find((card) => card.title === "Focus persists after recreation")?.focused, true);
 const handoff = cards.find((card) => card.title === "Verify the release handoff");
 assert.equal(handoff?.lastAnswer, "Include the migration.");
 assert.equal(handoff?.status, "in_progress");

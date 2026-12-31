@@ -66,6 +66,7 @@ export interface Card {
   version: number;
   description: string;
   tags: string[];
+  focused?: boolean;
   attention: Attention | null;
   lastAnswer?: string | null;
   statusSince?: string | null;
@@ -87,6 +88,7 @@ export interface StructuredImportCard {
   lane?: string;
   description?: string;
   tags?: string[];
+  focused?: boolean;
   status?: Status;
   completed?: boolean;
   externalId?: string | null;

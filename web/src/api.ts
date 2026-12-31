@@ -170,7 +170,7 @@ export class NagareApi {
     });
   }
 
-  updateCardDetails(project: string, cardId: string, input: { expectedVersion: number; title?: string; lane?: string; description?: string; tags?: string[] }): Promise<Card> {
+  updateCardDetails(project: string, cardId: string, input: { expectedVersion: number; title?: string; lane?: string; description?: string; tags?: string[]; focused?: boolean }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/details`, {
       method: "POST",
       body: JSON.stringify(input),
