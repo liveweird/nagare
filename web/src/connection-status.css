@@ -1,0 +1,33 @@
+.connection-status { position: relative; flex: none; }
+.connection-status-indicator {
+  display: grid;
+  place-items: center;
+  inline-size: var(--target-size);
+  block-size: var(--target-size);
+  border-radius: 7px;
+}
+.connection-status-indicator[data-phase="reachable"] { color: #447446; }
+.connection-status-indicator[data-phase="checking"] { color: #8a6500; }
+.connection-status-indicator[data-phase="unreachable"] { color: var(--danger); }
+:root[data-appearance="dark"] .connection-status-indicator[data-phase="reachable"] { color: #8ebc81; }
+:root[data-appearance="dark"] .connection-status-indicator[data-phase="checking"] { color: #f8d25e; }
+.connection-status-indicator svg { inline-size: 1rem; block-size: 1rem; }
+.connection-status-tooltip:not([hidden]) {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  z-index: 1;
+  display: grid;
+  gap: 4px;
+  inline-size: max-content;
+  max-inline-size: min(230px, calc(100vw - 80px));
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: .76rem;
+  line-height: 1.4;
+}
+.connection-status-tooltip > span { color: var(--muted); }

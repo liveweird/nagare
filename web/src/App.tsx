@@ -9,6 +9,7 @@ import { BoardToolbar } from "./BoardToolbar";
 import { RelationshipLegend, useRelationshipLines } from "./RelationshipLines";
 import { CardWorkflows } from "./CardWorkflows";
 import { CardDependencies } from "./CardDependencies";
+import { ConnectionStatus } from "./ConnectionStatus";
 import { ArchiveIcon, AttentionIcon, ChevronIcon, CommentIcon, CopyLinkIcon, EditIcon, HistoryIcon, MenuIcon, MoveIcon, NotesIcon, PlusIcon, QuestionIcon, SaveIcon, UserIcon } from "./icons";
 import { Logo } from "./logo";
 import { ProjectAgentTokens } from "./ProjectAgentTokens";
@@ -592,20 +593,23 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
         <div className="topbar-context">
           {currentProject ? <><span className="context-divider" /> <span>{currentProject.name}</span></> : null}
         </div>
-        <details ref={ownerMenu} className="account-menu">
-          <summary ref={ownerMenuTrigger} aria-label="Owner details"><UserIcon /><span>Owner</span></summary>
-          <div className="account-popover">
-            <strong>Local owner</strong>
-            <span>Connected to this Nagare instance</span>
-            <AppearanceControl />
-            {view.type === "board" && currentProject && <button onClick={() => {
-              ownerMenu.current?.removeAttribute("open");
-              setAgentTokensProject(currentProject);
-            }}>Agent tokens</button>}
-            <button disabled={disconnecting} onClick={() => void disconnect()}>{disconnecting ? "Disconnecting…" : "Disconnect"}</button>
-            {disconnectError && <span className="form-error" role="alert">Could not disconnect. Try again.</span>}
-          </div>
-        </details>
+        <div className="topbar-actions">
+          <ConnectionStatus />
+          <details ref={ownerMenu} className="account-menu">
+            <summary ref={ownerMenuTrigger} aria-label="Owner details"><UserIcon /><span>Owner</span></summary>
+            <div className="account-popover">
+              <strong>Local owner</strong>
+              <span>Connected to this Nagare instance</span>
+              <AppearanceControl />
+              {view.type === "board" && currentProject && <button onClick={() => {
+                ownerMenu.current?.removeAttribute("open");
+                setAgentTokensProject(currentProject);
+              }}>Agent tokens</button>}
+              <button disabled={disconnecting} onClick={() => void disconnect()}>{disconnecting ? "Disconnecting…" : "Disconnect"}</button>
+              {disconnectError && <span className="form-error" role="alert">Could not disconnect. Try again.</span>}
+            </div>
+          </details>
+        </div>
       </header>
 
       <nav id="nagare-navigation" className="project-rail" aria-label="Nagare navigation">

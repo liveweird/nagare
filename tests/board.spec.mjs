@@ -33,6 +33,69 @@ async function openInbox(page) {
     await expect(page.getByRole("heading", { name: "Needs you" })).toBeVisible();
 }
 
+test("the header shows backend outages and recovers without a page reload", async ({ page }) => {
+    await page.clock.install();
+    const firstCheck = Promise.withResolvers();
+    const recoveryCheck = Promise.withResolvers();
+    let checks = 0;
+    await page.route("**/healthz", async (route) => {
+        checks += 1;
+        if (checks === 2) {
+            await route.fulfill({ status: 503, json: { title: "Service Unavailable" } });
+        } else {
+            if (checks === 1) await firstCheck.promise;
+            if (checks === 3) await recoveryCheck.promise;
+            await route.continue();
+        }
+    });
+
+    try {
+        await openOwnerBoard(page);
+        const header = page.getByRole("banner");
+        const checking = header.getByRole("status", { name: "Checking backend connection" });
+        const reachable = header.getByRole("status", { name: "Backend reachable" });
+        const unreachable = header.getByRole("status", { name: "Backend unreachable" });
+        const tooltip = page.getByRole("tooltip");
+        await expect(checking).toBeVisible();
+
+        firstCheck.resolve();
+        await expect(reachable).toBeVisible();
+        await header.getByRole("button", { name: "Expand navigation" }).focus();
+        await page.keyboard.press("Tab");
+        await expect(reachable).toBeFocused();
+        await expect(tooltip).toContainText("Last successful check");
+        await page.keyboard.press("Escape");
+        await expect(tooltip).toBeHidden();
+        await expect(reachable).toBeFocused();
+
+        await page.clock.fastForward(15_000);
+        await expect(unreachable).toBeVisible();
+        await header.getByRole("button", { name: "Expand navigation" }).focus();
+        await unreachable.hover();
+        await expect(tooltip).toContainText("HTTP 503");
+        await expect(tooltip).toContainText("Last successful check");
+        await page.keyboard.press("Escape");
+        await expect(tooltip).toBeHidden();
+
+        await page.clock.fastForward(5_000);
+        await expect(checking).toBeVisible();
+        recoveryCheck.resolve();
+        await expect(reachable).toBeVisible();
+
+        for (const width of [320, 768, 1024, 1440]) {
+            await page.setViewportSize({ width, height: 800 });
+            await expect(reachable).toBeInViewport();
+            await reachable.hover();
+            await expect(tooltip).toBeInViewport({ ratio: 1 });
+            expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+            await page.mouse.move(0, 0);
+        }
+    } finally {
+        firstCheck.resolve();
+        recoveryCheck.resolve();
+    }
+});
+
 async function checkLocalSignIn(page, ticket) {
     if (!ticket) throw new Error("The isolated gateway did not provide a browser ticket");
     await page.addInitScript(({ origin, ticket }) => {
