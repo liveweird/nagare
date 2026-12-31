@@ -823,7 +823,7 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
     restoreImportFocus.current = false;
     if (document.activeElement === document.body) transferTrigger.current?.focus();
   }, [showImport]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pendingLaneFocus.current) {
       pendingLaneFocus.current = false;
       pendingCardFocus.current = null;
