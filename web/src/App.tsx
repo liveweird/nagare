@@ -1596,6 +1596,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.11.0</span><h2>Task IDs on board cards</h2><p>Each card shows its Nagare ID in a small tinted badge, so you can find it by number.</p></article>
       <article><span>0.10.0</span><h2>Board views and card order</h2><p>Switch lane grouping, open a bookmarkable single-lane view, collapse individual piles, and drag cards to change their rank.</p></article>
       <article><span>0.9.0</span><h2>Live card movement</h2><p>Visible cards slide into their new columns when their status changes. Nagare respects your reduced-motion setting.</p></article>
       <article><span>0.8.0</span><h2>Backend connection status</h2><p>The board header shows when the backend is reachable, being checked, or unreachable. Hover or focus the indicator for details.</p></article>
