@@ -1141,6 +1141,7 @@ function BoardCard({ project, card, lane, selected, onSelect, linkRef }: { proje
         {checklist.length > 0 && <span>Checklist {completed}/{checklist.length}</span>}
       </div> : null}
       <footer>
+        <span className="card-id">#{card.id}</span>
         {card.attention && <span className={card.attention.blocking ? "attention-pill blocking" : "attention-pill"}>
           {card.attention.blocking ? <AttentionIcon /> : <QuestionIcon />}
           {card.attention.blocking ? "Blocked" : card.attention.requestedBy === "agent" ? "Question" : "Attention"}
