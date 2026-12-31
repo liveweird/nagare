@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0 (2026-12-31)
+
+### Added
+
+- Toggle **Group by lane** to switch between lane rows and a single rank-ordered stack per status.
+- Open a lane by its name to get a bookmarkable single-lane view.
+- Collapse individual card piles to keep the top card visible and see how many cards are hidden.
+- Drag cards to change their rank within a status. In a grouped view, drag within a lane’s pile. Turn off grouping to reorder across the full column.
+
+### Upgrading from 0.9.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in again.
+
 ## 0.9.0 (2026-12-31)
 
 ### Added
