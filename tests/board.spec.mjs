@@ -241,6 +241,93 @@ test("board and task links survive history navigation, reload, and a fresh sign-
     await expect(tile).toHaveCSS("background-color", darkDefault);
 });
 
+test("full-screen card details keep the draft, trap focus, and restore the board", async ({ page, request }) => {
+    const title = "Expand a task while editing";
+    const { url, ids: [id] } = await seedBoard(request, {
+        slug: "zz-full-screen-details", name: "Full-screen details check",
+    }, [{ title, lane: "Delivery", status: "ready" }]);
+    await openOwnerBoard(page, url);
+    const link = page.getByRole("link", { name: `Open ${title}`, exact: true });
+    await link.press("Enter");
+    const frame = page.getByRole("dialog", { name: title, exact: true });
+    const details = frame.getByRole("complementary", { name: `Card details: ${title}` });
+    const expand = details.getByRole("button", { name: "Expand card details", exact: true });
+    const restore = details.getByRole("button", { name: "Restore side pane", exact: true });
+    const close = details.getByRole("button", { name: "Close card details", exact: true });
+    const isModal = () => frame.evaluate((dialog) => dialog.matches(":modal"));
+    expect(await isModal()).toBe(false);
+    const pane = await frame.boundingBox();
+    expect(pane.width).toBeLessThan(1280);
+
+    await details.getByRole("button", { name: "Edit details" }).click();
+    const draft = details.getByLabel("Description", { exact: true });
+    await draft.fill("Keep this draft when expanding.");
+    await expand.press("Enter");
+    expect(await isModal()).toBe(true);
+    await expect(restore).toBeFocused();
+    await expect(page).toHaveURL(`${url}/cards/${id}`);
+    await expect(draft).toHaveValue("Keep this draft when expanding.");
+    expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 });
+    expect(await frame.evaluate((dialog) => {
+        const outside = document.querySelector(".board-card .card-link");
+        outside.focus();
+        return dialog.contains(document.activeElement);
+    })).toBe(true);
+
+    await draft.fill("Updated in the full-screen editor.");
+    await details.locator(".card-metadata").scrollIntoViewIfNeeded();
+    await expect(restore).toBeInViewport({ ratio: 1 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await restore.press("Enter");
+    expect(await isModal()).toBe(false);
+    await expect(expand).toBeFocused();
+    await expect(draft).toHaveValue("Updated in the full-screen editor.");
+    await details.getByRole("button", { name: "Save details" }).click();
+    await expect(details.getByText("Updated in the full-screen editor.", { exact: true })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect.poll(isModal).toBe(true);
+    await expect(expand).toHaveCount(0);
+    expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 800 });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(isModal).toBe(false);
+    await expand.press("Enter");
+    await page.keyboard.press("Escape");
+    await expect(frame).toHaveCount(0);
+    await expect(link).toBeFocused();
+    await link.press("Enter");
+    expect(await isModal()).toBe(false);
+    await expand.press("Enter");
+    await close.click();
+    await expect(page).toHaveURL(url);
+    await expect(link).toBeFocused();
+});
+
+test("a long task title leaves room to edit in short viewports", async ({ page, request }) => {
+    const title = "W".repeat(200);
+    const { url, ids: [id] } = await seedBoard(request, {
+        slug: "zz-short-details", name: "Short details check",
+    }, [{ title, lane: "Delivery", status: "ready" }]);
+    await page.setViewportSize({ width: 712, height: 330 });
+    await openOwnerBoard(page, `${url}/cards/${id}`);
+    const details = page.getByRole("complementary", { name: `Card details: ${title}` });
+    const body = details.locator(".task-details-body");
+    const close = details.getByRole("button", { name: "Close card details", exact: true });
+    const edit = details.getByRole("button", { name: "Edit details", exact: true });
+    expect(await body.evaluate((element) => element.clientHeight)).toBeGreaterThan(40);
+    await edit.click();
+    const draft = details.getByLabel("Description", { exact: true });
+    await draft.fill("A short window still allows editing.");
+
+    await page.setViewportSize({ width: 320, height: 240 });
+    expect(await body.evaluate((element) => element.clientHeight)).toBeGreaterThan(40);
+    await expect(draft).toHaveValue("A short window still allows editing.");
+    await draft.fill("Updated at phone width.");
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await details.getByRole("button", { name: "Save details", exact: true }).click();
+    await expect(details.getByText("Updated at phone width.", { exact: true })).toBeVisible();
+});
+
 test("the owner can send Feedback back with a note, approve Release, or archive it", async ({ page, request }) => {
     const project = { slug: "zz-feedback-review", name: "Feedback review board" };
     const base = `${origin}/api/v1/projects/${project.slug}`;

@@ -1431,8 +1431,8 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
       notice={actionError && <div className="error-banner"><span role="alert">{actionError}</span><button type="button" onClick={() => {
         heading.current?.focus({ preventScroll: true });
         setActionError(null);
-      }}>Dismiss</button></div>}>
-      <header>
+      }}>Dismiss</button></div>}
+      header={
         <div>
           <div className="detail-context">
             <span className="detail-status" data-status={card.status}>{STATUS_LABEL[card.status]}</span>
@@ -1444,8 +1444,7 @@ function CardDetails({ api, project, card, board, archived = false, suspendModal
             <span role="status">{linkNotice}</span>
           </div>
         </div>
-        <button className="close-button" onClick={onClose} aria-label="Close card details">×</button>
-      </header>
+      }>
       {card.attention && (
         <section className={card.attention.blocking ? "attention-panel blocking" : "attention-panel"}>
           <strong><AttentionIcon />{card.attention.blocking ? "Blocking question" : "Attention requested"}</strong>
@@ -1595,6 +1594,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.13.0</span><h2>Full-screen task details</h2><p>Expand a task to fill the browser window. Restore the side pane to return to the board without losing your edits.</p></article>
       <article><span>0.12.0</span><h2>Status history and agent usage</h2><p>Card details show time spent in each status and recorded tokens from tracked agent runs. A subscribed coding session can receive Ready notifications.</p></article>
       <article><span>0.11.0</span><h2>Task IDs on board cards</h2><p>Each card shows its Nagare ID in a small tinted badge, so you can find it by number.</p></article>
       <article><span>0.10.0</span><h2>Board views and card order</h2><p>Switch lane grouping, open a bookmarkable single-lane view, collapse individual piles, and drag cards to change their rank.</p></article>

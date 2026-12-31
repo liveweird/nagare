@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0 (2026-12-31)
+
+### Added
+
+- **Expand card details** fills the browser window and keeps the task interactive. Use **Restore side pane** to return to the board with your draft intact. The close and restore controls stay visible as you scroll.
+
+### Upgrading from 0.12.0
+
+Run `make up` to rebuild the local stack, then `make open` to sign in again.
+
 ## 0.12.0 (2026-12-31)
 
 ### Added

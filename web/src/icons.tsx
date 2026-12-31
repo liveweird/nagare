@@ -24,3 +24,5 @@ export const ExportIcon = () => <Icon><path d="M12 15V3m-4 4 4-4 4 4M4 15v4a1 1 
 export const EditIcon = () => <Icon><path d="m4 16-.8 4.8 4.8-.8L20 8l-4-4L4 16Zm10-10 4 4" /></Icon>;
 export const SaveIcon = () => <Icon><path d="m5 12 4 4 10-10" /></Icon>;
 export const CopyLinkIcon = () => <Icon><path d="m10 14 4-4m-5.8.8L5.5 13.5a3.5 3.5 0 0 0 5 5l2.7-2.7m-2.4-7.6 2.7-2.7a3.5 3.5 0 0 1 5 5l-2.7 2.7" /></Icon>;
+export const ExpandIcon = () => <Icon><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" /></Icon>;
+export const RestoreIcon = () => <Icon><path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5" /></Icon>;
