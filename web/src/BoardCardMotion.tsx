@@ -17,7 +17,7 @@ interface Snapshot {
   positions: Map<string, Position>;
   scrollLeft: number;
   scrollTop: number;
-  focusedCard?: string;
+  focus?: { pile: HTMLElement; cardId?: string };
 }
 
 function movedCards(previous: Card[], current: Card[]) {
@@ -61,12 +61,14 @@ export class BoardCardMotion extends Component<Props> {
     const board = this.board.current;
     if (!board || previous.cards === this.props.cards) return null;
     const moved = movedCards(previous.cards, this.props.cards);
-    if (!moved.size) return null;
 
     const active = board.ownerDocument.activeElement;
-    const focusedCard = active?.matches(".card-link") ? active.closest<HTMLElement>("[data-board-card]")?.dataset.boardCard : undefined;
+    const pile = active?.matches(".card-link, .pile-toggle") ? active.closest<HTMLElement>(".swimlane-cell") : null;
+    const focus = pile && board.contains(pile) ? { pile, cardId: active?.closest<HTMLElement>("[data-board-card]")?.dataset.boardCard } : undefined;
+    if (!moved.size && !focus) return null;
+
     const positions = new Map<string, Position>();
-    if (!this.preference?.matches) {
+    if (moved.size && !this.preference?.matches) {
       const viewport = board.getBoundingClientRect();
       for (const [id, card] of cardElements(board, moved)) {
         const rect = card.getBoundingClientRect();
@@ -74,10 +76,7 @@ export class BoardCardMotion extends Component<Props> {
       }
     }
 
-    return {
-      moved, positions, scrollLeft: board.scrollLeft, scrollTop: board.scrollTop,
-      focusedCard: focusedCard && moved.has(focusedCard) ? focusedCard : undefined,
-    };
+    return { moved, positions, scrollLeft: board.scrollLeft, scrollTop: board.scrollTop, focus };
   }
 
   componentDidUpdate(_previous: Props, _state: unknown, snapshot: Snapshot | null) {
@@ -87,12 +86,19 @@ export class BoardCardMotion extends Component<Props> {
 
     if (board.scrollLeft !== snapshot.scrollLeft) board.scrollLeft = snapshot.scrollLeft;
     if (board.scrollTop !== snapshot.scrollTop) board.scrollTop = snapshot.scrollTop;
-    const cards = cardElements(board, snapshot.moved);
+    const { focus } = snapshot;
+    const visibleIds = new Set(snapshot.moved);
+    if (focus?.cardId !== undefined) visibleIds.add(focus.cardId);
+    const cards = cardElements(board, visibleIds);
 
     const document = board.ownerDocument;
-    if (snapshot.focusedCard && document.activeElement === document.body) {
-      const link = cards.get(snapshot.focusedCard)?.querySelector<HTMLElement>(".card-link");
+    if (focus && document.activeElement === document.body) {
+      const link = focus.cardId === undefined ? undefined : cards.get(focus.cardId)?.querySelector<HTMLElement>(".card-link");
       link?.focus({ preventScroll: true });
+      if (document.activeElement === document.body && board.contains(focus.pile)) {
+        const fallback = focus.pile.querySelector<HTMLElement>(".pile-toggle") ?? focus.pile.querySelector<HTMLElement>(".card-link");
+        fallback?.focus({ preventScroll: true });
+      }
       if (document.activeElement === document.body) board.focus({ preventScroll: true });
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, type ReactNode, type RefCallback, type RefObject } from "react";
 import { ArchiveIcon, ChevronIcon, ExportIcon, ImportIcon, LinksIcon, PlusIcon, SettingsIcon } from "./icons";
 import { followWorkspaceLink } from "./routes";
 
@@ -6,6 +6,10 @@ interface BoardToolbarProps {
   projectName: string;
   cardCount: number;
   laneCount: number;
+  groupByLane?: boolean;
+  onToggleGrouping?: () => void;
+  laneViewControl?: RefCallback<HTMLAnchorElement | HTMLButtonElement>;
+  focusedLane?: { name: string; allLanesHref: string; onShowAll: () => void };
   linesEnabled: boolean;
   onToggleLines: () => void;
   legend?: ReactNode;
@@ -20,7 +24,7 @@ interface BoardToolbarProps {
   onOpenArchive: () => void;
 }
 
-export function BoardToolbar({ projectName, cardCount, laneCount, linesEnabled, onToggleLines, legend,
+export function BoardToolbar({ projectName, cardCount, laneCount, groupByLane, onToggleGrouping, laneViewControl, focusedLane, linesEnabled, onToggleLines, legend,
   onOpenTools, createTrigger, onCreate, transferTrigger, onImport, onExport, exportBusy, archiveHref,
   onOpenArchive }: BoardToolbarProps) {
   const transfer = useRef<HTMLDetailsElement>(null);
@@ -49,11 +53,14 @@ export function BoardToolbar({ projectName, cardCount, laneCount, linesEnabled, 
       <div>
         <div className="board-title-row">
           <h1>{projectName}</h1>
+          {focusedLane
+            ? <a ref={laneViewControl} href={focusedLane.allLanesHref} className="button-link" onClick={(event) => followWorkspaceLink(event, focusedLane.onShowAll)}>All lanes</a>
+            : onToggleGrouping && <button ref={laneViewControl} type="button" aria-pressed={groupByLane} onClick={onToggleGrouping}>Group by lane</button>}
           <button type="button" className="action-with-icon" onClick={(event) => onOpenTools(event.currentTarget)}><SettingsIcon /> Project tools</button>
           <button type="button" className="action-with-icon" aria-pressed={linesEnabled} onClick={onToggleLines}><LinksIcon /> Relationship lines</button>
         </div>
         <div className="board-summary">
-          <p>{cardCount} cards · {laneCount || 1} lanes</p>
+          <p>{focusedLane ? <>{focusedLane.name} · {cardCount} cards</> : <>{cardCount} cards · {laneCount || 1} lanes</>}</p>
           {linesEnabled && legend}
         </div>
       </div>
