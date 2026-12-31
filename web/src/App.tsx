@@ -1549,6 +1549,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.8.0</span><h2>Backend connection status</h2><p>The board header shows when the backend is reachable, being checked, or unreachable. Hover or focus the indicator for details.</p></article>
       <article><span>0.7.1</span><h2>Blood 0.0.28</h2><p>The board now runs on Blood 0.0.28. Your existing database and connection settings stay the same.</p></article>
       <article><span>0.7.0</span><h2>Feedback and release approval</h2><p>Agents hand finished work to the owner for review. Send cards back with a note, approve release, or archive them. Save board and card links and choose colors for each column.</p></article>
       <article><span>0.6.2</span><h2>Lift icon</h2><p>A card moving across a board is the new Nagare logo and browser tab icon.</p></article>

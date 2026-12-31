@@ -193,7 +193,7 @@ export function createNagareMcpHandler(
 
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
-    { name: "nagare", version: "0.7.1" },
+    { name: "nagare", version: "0.8.0" },
     { maxToolInputElements: 4_096, extensions: [projectEvents(backend)] },
   );
 
