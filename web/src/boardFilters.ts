@@ -14,14 +14,14 @@ export interface BoardFilters {
   description: string;
   statuses: Status[];
   lanes: string[];
-  tag: string;
+  tags: string[];
   flags: BoardFlag[];
   changedAmount: string;
   changedUnit: keyof typeof UNIT_MS;
 }
 
 export const EMPTY_BOARD_FILTERS: BoardFilters = {
-  title: "", description: "", statuses: [], lanes: [], tag: "", flags: [], changedAmount: "", changedUnit: "minutes",
+  title: "", description: "", statuses: [], lanes: [], tags: [], flags: [], changedAmount: "", changedUnit: "minutes",
 };
 
 export function boardTagChoices(cards: readonly Pick<Card, "tags">[]): string[] {
@@ -36,7 +36,7 @@ export function boardCutoff(filters: BoardFilters, now: number): number | null {
 
 export function boardFilterCount(filters: BoardFilters, cutoff: number | null): number {
   return [filters.title.trim(), filters.description.trim(), filters.statuses.length, filters.lanes.length,
-    filters.tag, filters.flags.length, cutoff !== null].filter(Boolean).length;
+    filters.tags.length, filters.flags.length, cutoff !== null].filter(Boolean).length;
 }
 
 export function matchesBoardFlag(card: Card, flag: BoardFlag): boolean {
@@ -52,7 +52,7 @@ export function filterBoardCards(cards: Card[], filters: BoardFilters, cutoff: n
     && (!description || (card.description ?? "").toLowerCase().includes(description))
     && (!filters.statuses.length || filters.statuses.includes(card.status))
     && (!filters.lanes.length || filters.lanes.includes(card.lane))
-    && (!filters.tag || card.tags?.includes(filters.tag))
+    && filters.tags.every((tag) => card.tags?.includes(tag))
     && filters.flags.every((flag) => matchesBoardFlag(card, flag))
     && (cutoff === null || (card.updatedAt != null && Date.parse(card.updatedAt) >= cutoff))
   );

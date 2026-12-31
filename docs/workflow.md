@@ -54,7 +54,7 @@ Lane order is saved per project. A merge moves all active cards from one lane to
 
 ## Browse the project
 
-Open **Search** on the board to filter active cards by title, description, status, lane, tag, flags, and time since the last change. A card must satisfy every populated criterion, including an exact match for the selected tag and all selected flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** restores the whole board or the current lane.
+Open **Search** on the board to filter active cards by title, description, status, lane, tags, flags, and time since the last change. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** restores the whole board or the current lane.
 
 The app-wide **Requires attention** flag matches an open blocking attention request. **Focus** matches a card marked by the owner. A card can have both flags.
 

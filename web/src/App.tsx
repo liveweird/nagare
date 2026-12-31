@@ -1656,6 +1656,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.15.0</span><h2>Search by several tags</h2><p>Open Search and select tags on the board. A task matches when it has every selected tag.</p></article>
       <article><span>0.14.0</span><h2>Board search, Focus, and lane controls</h2><p>Search directly on the board, mark favourites with Focus, and manage lanes in a vertical list with drag handles and checkbox-based merge and split.</p></article>
       <article><span>0.13.0</span><h2>Full-screen task details</h2><p>Expand a task to fill the browser window. Restore the side pane to return to the board without losing your edits.</p></article>
       <article><span>0.12.0</span><h2>Status history and agent usage</h2><p>Card details show time spent in each status and recorded tokens from tracked agent runs. A subscribed coding session can receive Ready notifications.</p></article>
