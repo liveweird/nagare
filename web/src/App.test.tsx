@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, mergeLocalCard, reconcileBoard } from "./App";
 import type { Card } from "./types";
 
 const waitingCard: Card = {
@@ -116,16 +116,30 @@ describe("Nagare board handoff", () => {
     expect(activity.getByText("Active")).toBeInTheDocument();
     expect(activity.queryByText("Total tokens")).not.toBeInTheDocument();
 
-    card = { ...card, agentRun: { ...card.agentRun!, state: "finished", usage }, agentUsage };
+    const agentUsageByClient = [
+      { ...agentUsage[0], client: "codex" as const },
+      { ...agentUsage[1], client: "claude_code" as const },
+    ];
+    card = { ...card, agentRun: { ...card.agentRun!, state: "finished", usage }, agentUsage, agentUsageByClient };
     await waitFor(() => expect(stream).toBeDefined());
     stream?.enqueue(new TextEncoder().encode("event: board\ndata: {\"project\":\"aleph\"}\n\n"));
     expect(await activity.findByText("reported-model")).toBeInTheDocument();
-    expect(activity.getByText("Total tokens")).toHaveTextContent("Total tokens 72");
+    const totals = within(activity.getByLabelText("Task token totals"));
+    expect(totals.getByText("72")).toBeInTheDocument();
     expect(activity.getByText("Cache read (input)")).toBeInTheDocument();
     expect(activity.getByText("9")).toBeInTheDocument();
     expect(activity.queryByText("Cache write (input)")).not.toBeInTheDocument();
     expect(boardCard.getByText("Run finished")).toBeInTheDocument();
     expect(boardCard.queryByText(/~10–20m left/)).not.toBeInTheDocument();
+    await user.selectOptions(activity.getByRole("combobox", { name: "Group tokens by" }), "client");
+    expect(within(activity.getByRole("list", { name: "Token breakdown" })).getByText("Claude Code")).toBeInTheDocument();
+    const delayedEdit = { ...card, version: card.version + 1, focused: true, agentUsage: [], agentUsageByClient: [] };
+    expect(mergeLocalCard({ cards: [card] }, delayedEdit).cards[0]).toMatchObject({
+      focused: true, agentUsage, agentUsageByClient,
+    });
+    expect(reconcileBoard({ cards: [delayedEdit] }, { cards: [card] }, true).cards[0]).toMatchObject({
+      focused: true, agentUsage, agentUsageByClient,
+    });
     stream?.close();
   });
 
@@ -165,18 +179,24 @@ describe("Nagare board handoff", () => {
 
     dropOnReady();
     const details = await screen.findByRole("complementary", { name: `Card details: ${card.title}` });
-    const feedback = within(details).getByLabelText("Feedback (optional)");
+    const feedback = await within(details).findByLabelText("Feedback (optional)");
+    const moveTrigger = within(details).getByRole("button", { name: "Move card" });
     expect(within(details).getByRole("combobox", { name: "Status" })).toHaveValue("ready");
     expect(feedback).toHaveFocus();
     expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/move"))).toBe(false);
 
     await user.type(feedback, "Check the empty state.");
-    await user.click(within(details).getByRole("button", { name: "Move card" }));
+    await user.keyboard("{Escape}");
+    expect(feedback).not.toBeInTheDocument();
+    expect(moveTrigger).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(within(details).getByLabelText("Feedback (optional)")).toHaveValue("Check the empty state.");
+    await user.click(within(details).getByRole("button", { name: "Apply move" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       "/api/v1/projects/aleph/cards/card-ready/move",
       expect.objectContaining({ body: JSON.stringify({ status: "ready", expectedVersion: 4, feedback: "Check the empty state." }) }),
     ));
-    await waitFor(() => expect(feedback).not.toBeInTheDocument());
+    await waitFor(() => expect(within(details).queryByRole("form", { name: "Move card" })).not.toBeInTheDocument());
   });
 
   it("validates a credential before revealing workspace data", async () => {
@@ -574,8 +594,16 @@ describe("Nagare board handoff", () => {
     const cardTrigger = await screen.findByRole("link", { name: "Open Check the crowded board" });
     await user.click(cardTrigger);
     const details = screen.getByRole("complementary", { name: "Card details: Check the crowded board" });
-    await user.selectOptions(within(details).getByRole("combobox", { name: "Status" }), "in_progress");
-    const moveButton = within(details).getByRole("button", { name: "Move card" });
+    const moveTrigger = within(details).getByRole("button", { name: "Move card" });
+    expect(within(details).queryByRole("heading", { name: "Position" })).not.toBeInTheDocument();
+    expect(within(details).queryByRole("form", { name: "Move card" })).not.toBeInTheDocument();
+    moveTrigger.focus();
+    await user.keyboard("{Enter}");
+    const moveForm = within(details).getByRole("form", { name: "Move card" });
+    const status = within(moveForm).getByRole("combobox", { name: "Status" });
+    expect(status).toHaveFocus();
+    await user.selectOptions(status, "in_progress");
+    const moveButton = within(moveForm).getByRole("button", { name: "Apply move" });
     moveButton.focus();
     await user.keyboard("{Enter}");
 
@@ -584,8 +612,8 @@ describe("Nagare board handoff", () => {
     await user.keyboard("{Enter}");
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/move"))).toHaveLength(1);
     finishMove?.();
-    await waitFor(() => expect(moveButton).toHaveAttribute("aria-disabled", "false"));
-    expect(moveButton).toHaveFocus();
+    await waitFor(() => expect(moveForm).not.toBeInTheDocument());
+    expect(moveTrigger).toHaveFocus();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Card details: Check the crowded board" })).not.toBeInTheDocument());
@@ -715,15 +743,21 @@ describe("Nagare board handoff", () => {
     await user.click(await screen.findByRole("link", { name: "Open Published release notes" }));
     let details = screen.getByRole("complementary", { name: "Card details: Published release notes" });
     const archiveAction = within(details).getByRole("button", { name: "Archive card" });
+    expect(within(details).queryByRole("button", { name: "Request attention" })).not.toBeInTheDocument();
     const commentDraft = within(details).getByLabelText("Comment", { exact: true });
     await user.type(commentDraft, "Unsent draft");
     expect(archiveAction).toHaveAttribute("aria-disabled", "true");
     await user.clear(commentDraft);
+    await user.click(within(details).getByRole("button", { name: "Move card" }));
     const positionStatus = within(details).getByRole("combobox", { name: /^Status$/ });
     await user.selectOptions(positionStatus, "ready");
     expect(archiveAction).toHaveAttribute("aria-disabled", "true");
     await user.selectOptions(positionStatus, "done");
     await user.click(archiveAction);
+    const archiveDialog = screen.getByRole("dialog", { name: "Archive card" });
+    expect(within(archiveDialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/card-done/archive"))).toBe(false);
+    await user.click(within(archiveDialog).getByRole("button", { name: "Confirm archive" }));
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Card details: Published release notes" })).not.toBeInTheDocument());
     expect(screen.getByRole("region", { name: "Aleph Kanban board" })).toHaveFocus();
     expect(fetch).toHaveBeenCalledWith("/api/v1/projects/aleph/cards/card-done/archive", expect.objectContaining({

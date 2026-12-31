@@ -252,8 +252,12 @@ test("board and task links survive history navigation, reload, and a fresh sign-
         await direct.close();
     }
 
+    const move = details.getByRole("button", { name: "Move card", exact: true });
+    await expect(details.getByRole("form", { name: "Move card" })).toHaveCount(0);
+    await move.click();
     await details.getByRole("combobox", { name: "Status", exact: true }).selectOption("accepted");
-    await details.getByRole("button", { name: "Move card", exact: true }).click();
+    await details.getByRole("button", { name: "Apply move", exact: true }).click();
+    await expect(move).toBeFocused();
     await expect(tile).toHaveCSS("background-color", darkDefault.background);
     expect((await cardColors()).laneBackground).toBe(darkDefault.laneBackground);
 });
@@ -306,6 +310,24 @@ test("full-screen card details keep the draft, trap focus, and restore the board
     await expect.poll(isModal).toBe(true);
     await expect(expand).toHaveCount(0);
     expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 800 });
+    let archives = 0;
+    page.on("request", (sent) => {
+        if (sent.method() === "POST" && sent.url().endsWith(`/cards/${id}/archive`)) archives++;
+    });
+    const actions = details.getByRole("group", { name: "Card workflows", exact: true });
+    const archive = actions.getByRole("button", { name: "Archive card", exact: true });
+    await expect(archive).toBeInViewport({ ratio: 1 });
+    await archive.press("Enter");
+    const archiveDialog = page.getByRole("dialog", { name: "Archive card", exact: true });
+    const cancelArchive = archiveDialog.getByRole("button", { name: "Cancel", exact: true });
+    await expect(archiveDialog).toHaveAccessibleDescription(`Archive ${title}? Its history stays available in Archive.`);
+    await expect(cancelArchive).toBeFocused();
+    await cancelArchive.press("Escape");
+    await expect(archiveDialog).toHaveCount(0);
+    await expect(archive).toBeFocused();
+    await expect.poll(isModal).toBe(true);
+    expect(archives).toBe(0);
+    await expect(page).toHaveURL(`${url}/cards/${id}`);
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect.poll(isModal).toBe(false);
     await expand.press("Enter");
@@ -384,7 +406,7 @@ test("the owner can send Feedback back with a note, approve Release, or archive 
     await expect(details.getByRole("button", { name: "Archive card", exact: true })).toHaveAttribute("aria-disabled", "true");
     await positionStatus.selectOption("ready");
     await expect(note).toHaveValue("Please add keyboard coverage for checkout.");
-    await details.getByRole("button", { name: "Move card", exact: true }).press("Enter");
+    await details.getByRole("button", { name: "Apply move", exact: true }).press("Enter");
     await expect(details.locator(".detail-status")).toHaveText("Ready");
     await expect(details.getByText("Please add keyboard coverage for checkout.", { exact: true })).toBeVisible();
     await details.getByRole("button", { name: "Close card details" }).click();
@@ -397,6 +419,9 @@ test("the owner can send Feedback back with a note, approve Release, or archive 
     await link(abandoned).press("Enter");
     const abandonDetails = page.getByRole("complementary", { name: `Card details: ${abandoned}` });
     await abandonDetails.getByRole("button", { name: "Archive card", exact: true }).press("Enter");
+    const archive = page.getByRole("dialog", { name: "Archive card", exact: true });
+    await expect(archive.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+    await archive.getByRole("button", { name: "Confirm archive", exact: true }).press("Enter");
     await expect(link(abandoned)).toHaveCount(0);
     await page.getByRole("link", { name: "Archive", exact: true }).click();
     await page.getByRole("link", { name: `Open archived ${abandoned}` }).click();
@@ -433,6 +458,8 @@ test("an MCP question and its browser answer reach both open tabs live", async (
     await details.getByLabel("Your answer").fill(answer);
     await details.getByRole("button", { name: "Answer and resolve" }).click();
     await expect(details.getByText(answer)).toBeVisible();
+    await expect(details.getByRole("button", { name: "Request attention", exact: true })).toHaveCount(0);
+    await expect(details.getByRole("button", { name: "Add comment", exact: true })).toBeVisible();
     await expect(observer.getByText(question, { exact: true })).toHaveCount(0, { timeout: 4_000 });
     await observer.close();
     await details.getByRole("button", { name: "Close card details" }).click();
@@ -963,6 +990,8 @@ test("archiving removes a card live and restoring returns its read-only history 
 
     const [activeDetails, observedDetails] = await Promise.all([openDoneCard(page), openDoneCard(observer)]);
     await activeDetails.getByRole("button", { name: "Archive card", exact: true }).click();
+    await page.getByRole("dialog", { name: "Archive card", exact: true })
+        .getByRole("button", { name: "Confirm archive", exact: true }).click();
     await expect(observedDetails).toHaveCount(0, { timeout: 4_000 });
     await expect(observer.getByRole("link", { name: "Open " + title, exact: true })).toHaveCount(0);
 
@@ -972,7 +1001,7 @@ test("archiving removes a card live and restoring returns its read-only history 
     const archivedDetails = page.getByRole("complementary", { name: "Card details: " + title });
     await expect(archivedDetails.getByText("Keep the decision history visible", { exact: true })).toBeVisible();
     await expect(archivedDetails.getByText(history, { exact: true })).toBeVisible();
-    for (const action of ["Edit details", "Move card", "Request attention", "Add comment"]) {
+    for (const action of ["Edit details", "Move card", "Request attention", "Add comment", "Merge another card", "Split into cards", "Archive card"]) {
         await expect(archivedDetails.getByRole("button", { name: action, exact: true })).toHaveCount(0);
     }
     await archivedDetails.getByRole("button", { name: "Restore card", exact: true }).click();
@@ -1237,20 +1266,50 @@ test("the owner can restructure cards and lanes and browse project changes", asy
 
     const details = page.getByRole("complementary", { name: "Card details: Plan the release" });
     await expect(details).toBeVisible();
-    await details.getByRole("button", { name: "Split into cards", exact: true }).click();
-    const childTitle = details.getByRole("group", { name: "New child 1" }).getByLabel("Title", { exact: true });
+    await details.getByRole("button", { name: "Expand card details", exact: true }).click();
+    const workflows = details.getByRole("group", { name: "Card workflows", exact: true });
+    const split = workflows.getByRole("button", { name: "Split into cards", exact: true });
+    const merge = workflows.getByRole("button", { name: "Merge another card", exact: true });
+    let mutations = 0;
+    page.on("request", (sent) => {
+        if (sent.method() === "POST" && /\/cards\/[^/]+\/(split|merge)$/.test(sent.url())) mutations++;
+    });
+
+    await expect(split).toBeInViewport({ ratio: 1 });
+    await split.press("Enter");
+    const splitDialog = page.getByRole("dialog", { name: "Split into cards", exact: true });
+    const childTitle = splitDialog.getByRole("group", { name: "New child 1" }).getByLabel("Title", { exact: true });
     await childTitle.fill("Confirm release time");
+    await expect(splitDialog.getByRole("list", { name: "Proposed cards", exact: true })).toHaveText("Confirm release time");
+    await childTitle.press("Enter");
+    await expect(splitDialog).toBeVisible();
     await childTitle.press("Escape");
+    await expect(splitDialog).toHaveCount(0);
+    await expect(split).toBeFocused();
+    expect(mutations).toBe(0);
+    await split.press("Enter");
     await expect(childTitle).toHaveValue("Confirm release time");
-    await details.getByRole("button", { name: "Split into 1 card", exact: true }).click();
+    await splitDialog.getByRole("button", { name: "Split into 1 card", exact: true }).click();
+    await expect(splitDialog).toHaveCount(0);
+    await details.getByRole("button", { name: "Restore side pane", exact: true }).click();
     await expect(page.getByRole("link", { name: "Open Confirm release time", exact: true })).toBeVisible();
-    await details.getByRole("button", { name: "Merge another card", exact: true }).click();
-    await details.getByRole("combobox", { name: "Card to merge", exact: true }).selectOption({ label: "Listen to feedback" });
-    const combined = details.getByRole("textbox", { name: "Replacement description (optional)", exact: true });
+    await merge.click();
+    const mergeDialog = page.getByRole("dialog", { name: "Merge cards", exact: true });
+    await mergeDialog.getByRole("combobox", { name: "Card to merge", exact: true }).selectOption({ label: "Listen to feedback" });
+    const combined = mergeDialog.getByRole("textbox", { name: "Replacement description (optional)", exact: true });
     await combined.fill("Include the feedback in the release plan.");
+    await expect(mergeDialog.locator(".card-workflow-review")).toContainText("Merge Listen to feedback into Plan the release.");
+    await page.setViewportSize({ width: 390, height: 700 });
+    await combined.click();
+    await expect(combined).toBeFocused();
     await combined.press("Escape");
+    await expect(mergeDialog).toHaveCount(0);
+    await expect(merge).toBeFocused();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    expect(mutations).toBe(1);
+    await merge.press("Enter");
     await expect(combined).toHaveValue("Include the feedback in the release plan.");
-    await details.getByRole("button", { name: "Merge cards", exact: true }).click();
+    await mergeDialog.getByRole("button", { name: "Merge cards", exact: true }).click();
     await expect(page.getByRole("link", { name: "Open Listen to feedback", exact: true })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
@@ -1383,9 +1442,15 @@ test("board search combines task fields, multiple selections, flags, and relativ
     });
     expect(imported.status()).toBe(201);
     const { cardIds: [first, second] } = await imported.json();
+    const credential = await request.post(`${projectUrl}/agent-tokens`, {
+        headers: ownerHeaders,
+        data: { label: "Board search checks" },
+    });
+    expect(credential.status()).toBe(201);
+    const { token } = await credential.json();
     for (const [id, blocking] of [[first, true], [second, false]]) {
         const response = await request.post(`${projectUrl}/cards/${id}/attention`, {
-            headers: ownerHeaders,
+            headers: { Authorization: `Bearer ${token}` },
             data: { expectedVersion: 1, question: "Can you confirm the schedule?", blocking },
         });
         expect(response.status()).toBe(200);
@@ -1574,7 +1639,9 @@ test("the owner imports structured cards and downloads their project at laptop w
     expect(exported.cards.find((card) => card.externalId === "test:portable-board").checklist[1].depth).toBe(1);
 
     await page.getByRole("link", { name: `Open ${title}`, exact: true }).click();
-    await details.getByRole("button", { name: "Archive card" }).click();
+    await details.getByRole("button", { name: "Archive card", exact: true }).click();
+    await page.getByRole("dialog", { name: "Archive card", exact: true })
+        .getByRole("button", { name: "Confirm archive", exact: true }).click();
     await page.getByRole("link", { name: "Archive", exact: true }).click();
     await page.getByRole("link", { name: `Open archived ${title}` }).click();
     await page.getByRole("button", { name: "Restore card" }).click();
@@ -1706,12 +1773,17 @@ test("narrow card forms keep keyboard focus through failed creates and slow link
     await page.keyboard.press("Shift+Tab");
     expect(await page.evaluate(() => !!document.activeElement?.closest(".board-main"))).toBe(false);
     await page.route("**/cards/*/move", route => route.fulfill({ status: 409, json: { detail: "This card changed." } }), { times: 1 });
-    const move = details.getByRole("button", { name: "Move card" });
+    const move = details.getByRole("button", { name: "Move card", exact: true });
     await move.press("Enter");
+    const moveForm = details.getByRole("form", { name: "Move card", exact: true });
+    await expect(moveForm.getByRole("combobox", { name: "Status", exact: true })).toBeFocused();
+    const applyMove = moveForm.getByRole("button", { name: "Apply move", exact: true });
+    await applyMove.press("Enter");
     await expect(dialog.getByRole("alert")).toHaveText("This card changed.");
-    await expect(move).toBeFocused();
+    await expect(applyMove).toBeFocused();
     await dialog.getByRole("button", { name: "Dismiss" }).click();
     await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await moveForm.getByRole("button", { name: "Cancel move", exact: true }).click();
     const link = details.getByRole("button", { name: "Link card" });
     await link.press("Enter");
     const advisory = details.getByRole("radio", { name: "Advisory" });

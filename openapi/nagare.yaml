@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.15.0
+  version: 0.16.0
   description: |
     Board and handoff operations shared by the browser and the MCP adapter.
     On the configured loopback origin, the gateway also accepts a browser session
@@ -903,7 +903,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: requestAttention
-      description: Records an open request on the card. Only one request per card can be open at a time.
+      description: An agent can record one open attention request on an active card in its project. A blocking request pauses agent status changes until the owner answers. Creating a request leaves card status, rank, and status age intact.
       requestBody:
         required: true
         content:
@@ -917,6 +917,7 @@ paths:
                 expectedVersion: { $ref: '#/components/schemas/Version' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/cards/{id}/attention/resolve:
@@ -925,7 +926,7 @@ paths:
       - $ref: '#/components/parameters/Card'
     post:
       operationId: resolveAttention
-      description: Records the owner's answer and clears the open request.
+      description: Records the owner's answer and clears the open request, including requests created by owners in earlier releases.
       requestBody:
         required: true
         content:
@@ -938,6 +939,7 @@ paths:
                 expectedVersion: { $ref: '#/components/schemas/Version' }
       responses:
         '200': { $ref: '#/components/responses/Card' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         default: { $ref: '#/components/responses/Problem' }
 components:
@@ -1451,11 +1453,20 @@ components:
         cachedInputTokens: { type: [integer, 'null'], minimum: 0 }
         cacheWriteInputTokens: { type: [integer, 'null'], minimum: 0 }
         reasoningOutputTokens: { type: [integer, 'null'], minimum: 0 }
+    AgentClient:
+      enum: [claude_code, codex, other]
+    AgentTokenUsageByClient:
+      allOf:
+        - $ref: '#/components/schemas/AgentTokenUsage'
+        - type: object
+          required: [client]
+          properties:
+            client: { $ref: '#/components/schemas/AgentClient' }
     AgentRunSnapshot:
       type: object
       required: [client, state, estimateMinutes, usage]
       properties:
-        client: { enum: [claude_code, codex, other] }
+        client: { $ref: '#/components/schemas/AgentClient' }
         state: { enum: [active, idle, finished] }
         estimateMinutes: { $ref: '#/components/schemas/AgentRunEstimate' }
         usage:
@@ -1557,6 +1568,10 @@ components:
           type: array
           description: Recorded cumulative usage across the card's runs, grouped by model.
           items: { $ref: '#/components/schemas/AgentTokenUsage' }
+        agentUsageByClient:
+          type: array
+          description: Recorded cumulative usage across the latest snapshots for the card's runs, grouped by agent client and model. Empty when no usage has been measured.
+          items: { $ref: '#/components/schemas/AgentTokenUsageByClient' }
     Problem:
       type: object
       required: [title, status]

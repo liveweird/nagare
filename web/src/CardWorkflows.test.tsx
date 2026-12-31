@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NagareApi } from "./api";
@@ -11,58 +11,89 @@ const target: Card = {
 };
 const source: Card = { ...target, id: "source", title: "Source card", rank: 2, version: 5 };
 
-function renderWorkflows(onOuterKeyDown = vi.fn()) {
-  render(
-    <div onKeyDown={onOuterKeyDown}>
-      <CardWorkflows api={new NagareApi("owner-secret")} project="aleph" card={target} board={{ cards: [target, source] }}
-        onUpdated={vi.fn()} onBoardChanged={vi.fn()} onError={vi.fn()} />
-    </div>,
+function renderWorkflows() {
+  const api = new NagareApi("owner-secret");
+  const onUpdated = vi.fn();
+  const onBoardChanged = vi.fn();
+  const onError = vi.fn();
+  const workflow = (card: Card) => (
+    <CardWorkflows api={api} project="aleph" card={card} board={{ cards: [card, source] }}
+      onUpdated={onUpdated} onBoardChanged={onBoardChanged} onError={onError} />
   );
-  return onOuterKeyDown;
+  const view = render(workflow(target));
+  return { updateTarget: (card: Card) => view.rerender(workflow(card)), onUpdated, onBoardChanged, onError };
 }
 
 describe("CardWorkflows", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("keeps merge drafts inline for a non-stale conflict and contains Escape", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+  it("keeps a merge draft when the modal is dismissed or the source requires attention", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       type: "urn:nagare:problem:source-attention",
       detail: "Resolve the source card attention before merging it.",
-    }), { status: 409, headers: { "Content-Type": "application/problem+json" } })));
-    const outerKeyDown = renderWorkflows();
+    }), { status: 409, headers: { "Content-Type": "application/problem+json" } }));
+    vi.stubGlobal("fetch", fetch);
+    const { onUpdated, onError } = renderWorkflows();
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Merge another card" }));
-    const workflows = screen.getByRole("heading", { name: "Card workflows" }).closest("section")!;
-    await user.selectOptions(within(workflows).getByLabelText("Card to merge"), source.id);
-    const description = within(workflows).getByLabelText("Replacement description (optional)");
-    await user.type(description, "My combined description");
-    outerKeyDown.mockClear();
-    await user.keyboard("{Escape}");
+    const trigger = screen.getByRole("button", { name: "Merge another card" });
+    await user.click(trigger);
+    const dialog = within(screen.getByRole("dialog", { name: "Merge cards" }));
+    await user.selectOptions(dialog.getByLabelText("Card to merge"), source.id);
+    await user.type(dialog.getByLabelText("Replacement description (optional)"), "My combined description");
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Merge cards" })).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
 
-    expect(outerKeyDown).not.toHaveBeenCalled();
-    expect(within(workflows).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.click(trigger);
+    const reopened = within(screen.getByRole("dialog", { name: "Merge cards" }));
+    const description = reopened.getByLabelText("Replacement description (optional)");
+    expect(reopened.getByLabelText("Card to merge")).toHaveValue(source.id);
+    expect(reopened.getByText("Source card", { selector: "strong" })).toBeVisible();
+    expect(reopened.getByText("Target card", { selector: "strong" })).toBeVisible();
     expect(description).toHaveValue("My combined description");
-
-    await user.click(within(workflows).getByRole("button", { name: "Merge cards" }));
-    expect(await within(workflows).findByRole("alert")).toHaveTextContent("Resolve the source card attention before merging it.");
-    expect(within(workflows).queryByRole("button", { name: "Use latest version" })).not.toBeInTheDocument();
+    await user.click(reopened.getByRole("button", { name: "Merge cards" }));
+    expect(await reopened.findByRole("alert")).toHaveTextContent("Resolve the source card attention before merging it.");
+    expect(reopened.queryByRole("button", { name: "Use latest version" })).not.toBeInTheDocument();
+    expect(reopened.getByLabelText("Card to merge")).toHaveValue(source.id);
     expect(description).toHaveValue("My combined description");
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
-  it("offers the version affordance for a typed stale-card problem", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+  it("requires a review of the latest version before retrying a stale merge", async () => {
+    const merged = { ...target, version: 5 };
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
       type: "urn:nagare:problem:stale-card",
       detail: "The target card changed.",
-    }), { status: 409, headers: { "Content-Type": "application/problem+json" } })));
-    renderWorkflows();
+    }), { status: 409, headers: { "Content-Type": "application/problem+json" } }))
+      .mockResolvedValueOnce(Response.json({ card: merged, source }));
+    vi.stubGlobal("fetch", fetch);
+    const { updateTarget, onUpdated, onBoardChanged } = renderWorkflows();
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Merge another card" }));
-    await user.selectOptions(screen.getByLabelText("Card to merge"), source.id);
-    await user.click(screen.getByRole("button", { name: "Merge cards" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Merge cards" }));
+    const submit = dialog.getByRole("button", { name: "Merge cards" });
+    const description = dialog.getByLabelText("Replacement description (optional)");
+    await user.selectOptions(dialog.getByLabelText("Card to merge"), source.id);
+    await user.type(description, "A kept draft");
+    await user.click(submit);
 
-    expect(await screen.findByRole("button", { name: "Use latest version" })).toBeInTheDocument();
-    expect(screen.getByText("This card changed. Your workflow draft is still here.")).toBeInTheDocument();
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Review the current details before confirming.");
+    expect(onBoardChanged).toHaveBeenCalledOnce();
+    updateTarget({ ...target, version: 4 });
+    expect(submit).toHaveAttribute("aria-disabled", "true");
+    await user.click(submit);
+    expect(fetch).toHaveBeenCalledOnce();
+    await user.click(dialog.getByRole("button", { name: "Use latest version" }));
+    expect(description).toHaveValue("A kept draft");
+    await user.click(submit);
+
+    expect(fetch).toHaveBeenLastCalledWith("/api/v1/projects/aleph/cards/target/merge", expect.objectContaining({
+      body: JSON.stringify({ expectedVersion: 4, sourceCardId: source.id, sourceExpectedVersion: source.version, description: "A kept draft" }),
+    }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(merged));
+    expect(screen.queryByRole("dialog", { name: "Merge cards" })).not.toBeInTheDocument();
   });
 });

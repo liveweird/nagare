@@ -279,13 +279,6 @@ export class NagareApi {
     });
   }
 
-  requestAttention(project: string, card: Card, question: string, blocking: boolean): Promise<Card> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/attention`, {
-      method: "POST",
-      body: JSON.stringify({ question, blocking, expectedVersion: card.version }),
-    });
-  }
-
   resolveAttention(project: string, card: Card, answer: string): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/attention/resolve`, {
       method: "POST",

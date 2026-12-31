@@ -56,6 +56,10 @@ export interface AgentRun {
   usage: TokenUsage[];
 }
 
+export interface ClientTokenUsage extends TokenUsage {
+  client: AgentRun["client"];
+}
+
 export interface Card {
   id: string;
   externalId?: string | null;
@@ -80,6 +84,7 @@ export interface Card {
   checklist?: ChecklistItem[];
   agentRun?: AgentRun | null;
   agentUsage?: TokenUsage[];
+  agentUsageByClient?: ClientTokenUsage[];
 }
 
 export interface StructuredImportCard {

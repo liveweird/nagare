@@ -64,7 +64,9 @@ Changes lists recorded card and lane activity. The owner can open archived cards
 
 ## Attention and activity
 
-An attention request records a question or issue and can mark the card as blocked. It appears on the card's current column and in Needs you. The owner resolves it by recording an answer, which remains available for the next agent. The pilot allows one open request per card.
+Only agents can open an attention request. An agent uses a blocking request when it needs an owner decision to continue. It can ask a nonblocking question while work proceeds. Both appear in the card’s current column and in **Needs you**. A card can have one open request at a time.
+
+The owner uses **Comments** for notes and instructions and answers requests from **Needs you** or task details. The answer remains available for the next agent. Owners can still answer requests they opened in earlier releases.
 
 Show a labeled indication for an open question, an explicit blocker, and a recent change. A status age measures elapsed time since the last status transition. Reordering or answering a question does not restart status age.
 
@@ -74,7 +76,7 @@ When starting work on a card, a client can create an explicit run using `report_
 
 Send periodic reports while a run is active, including during long-running tools. Nagare marks active and idle reports as stale after two minutes without an update. A finished report closes the run. Retry the latest snapshot with its original sequence. Usage shown on the card is the sum of the latest snapshots for its runs, so a heartbeat or retry does not add usage.
 
-The board shows an activity label and elapsed run time on tracked cards in In Progress or Release. In card details, **Agent activity** shows the latest run, and **Recorded tokens** shows the card total and the breakdown by model once usage has been reported. Earlier runs without measurements have no recorded total. Reported state and estimates describe the agent run. Workflow moves still use the usual card tools. A client can submit a final snapshot after moving a card to Feedback or Done, while archived cards are read-only. Run reports are saved in the database and omitted from project import and export.
+The board shows an activity label and elapsed run time on tracked cards in In Progress or Release. In card details, **Agent activity** shows the latest run. **Recorded tokens** shows the task-wide input, output, and combined totals. Group the breakdown by model, agent client, or both. Nagare reports when there are no measurements to total. A client can submit a final snapshot after moving a card to Feedback or Done. Archived cards are read-only. Run reports are saved in the database and omitted from project import and export.
 
 ## Comments
 

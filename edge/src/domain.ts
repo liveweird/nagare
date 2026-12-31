@@ -53,6 +53,10 @@ export interface AgentRunSnapshot {
   usage: TokenUsage[];
 }
 
+export interface ClientTokenUsage extends TokenUsage {
+  client: AgentRunSnapshot["client"];
+}
+
 export interface AgentRun extends AgentRunSnapshot {
   startedAt: string;
   updatedAt: string;
@@ -100,6 +104,7 @@ export interface Card {
   checklist: ChecklistItem[];
   agentRun?: AgentRun | null;
   agentUsage?: TokenUsage[];
+  agentUsageByClient?: ClientTokenUsage[];
 }
 
 export interface MarkdownCandidate {

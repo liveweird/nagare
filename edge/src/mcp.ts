@@ -91,8 +91,9 @@ const tokenUsageSchema = z.object({
   cacheWriteInputTokens: z.number().int().nonnegative().nullish(),
   reasoningOutputTokens: z.number().int().nonnegative().nullish(),
 });
+const agentClientSchema = z.enum(["claude_code", "codex", "other"]);
 const agentRunSnapshotFields = {
-  client: z.enum(["claude_code", "codex", "other"]),
+  client: agentClientSchema,
   state: z.enum(["active", "idle", "finished"]),
   estimateMinutes: estimateSchema.nullable(),
 };
@@ -139,6 +140,7 @@ const cardSchema = z.object({
   checklist: z.array(z.object({ id: eventCursorSchema, text: z.string(), checked: z.boolean(), depth: z.number().int().nonnegative().optional() })),
   agentRun: agentRunSchema.nullable().optional(),
   agentUsage: z.array(tokenUsageSchema).optional(),
+  agentUsageByClient: z.array(tokenUsageSchema.extend({ client: agentClientSchema })).optional(),
 });
 interface StructuredChecklistItem {
   text: string;
@@ -232,7 +234,7 @@ export function createNagareMcpHandler(
 
 function buildServer(backend: BackendClient): McpServer {
   const server = new McpServer(
-    { name: "nagare", version: "0.15.0" },
+    { name: "nagare", version: "0.16.0" },
     { maxToolInputElements: 4_096, extensions: [projectEvents(backend)] },
   );
 

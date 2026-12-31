@@ -639,7 +639,7 @@ pub fn add_comment(project: str, id: i64, body: str, request_id: str, actor: Act
     })?
 }
 
-pub fn request_attention(project: str, id: i64, question: str, blocking: bool, expected: i64, actor: Actor, _now: i64) -> AttentionChange needs { sql.Db } fails { sql.Error } {
+pub fn request_attention(project: str, id: i64, question: str, blocking: bool, expected: i64, _now: i64) -> AttentionChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> AttentionChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -648,10 +648,9 @@ pub fn request_attention(project: str, id: i64, question: str, blocking: bool, e
         if version != expected { return .Stale }
         let open: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM attention_requests WHERE card_id = $id AND resolved_at IS NULL)")?
         if open { return .AlreadyOpen }
-        let by = actor_name(actor)
-        let _ = tx.exec(sql"INSERT INTO attention_requests (card_id, question, blocking, requested_by) VALUES ($id, $question, $blocking, $by)")?
+        let _ = tx.exec(sql"INSERT INTO attention_requests (card_id, question, blocking, requested_by) VALUES ($id, $question, $blocking, 'agent')")?
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id")?
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_requested', $by, $question)")?
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_requested', 'agent', $question)")?
         let columns = card_columns()
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)

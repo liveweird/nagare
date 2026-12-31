@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { compactAge } from "./time";
-import type { AgentRun, Card, TokenUsage } from "./types";
+import type { AgentRun, Card, ClientTokenUsage, TokenUsage } from "./types";
+import "./agent-usage.css";
 
 type RunState = AgentRun["state"] | "unknown";
 
@@ -25,6 +26,34 @@ const TOKEN_FIELDS = [
   ["cacheWriteInputTokens", "Cache write (input)"],
   ["reasoningOutputTokens", "Reasoning (output)"],
 ] as const satisfies readonly [keyof TokenUsage, string][];
+
+type UsageField = (typeof TOKEN_FIELDS)[number][0];
+type TokenTotals = Partial<Record<UsageField, bigint>> & { inputTokens: bigint; outputTokens: bigint };
+type Grouping = "model" | "client" | "model-client";
+
+function sumUsage(rows: readonly TokenUsage[]): TokenTotals {
+  const totals: TokenTotals = { inputTokens: 0n, outputTokens: 0n };
+  for (const row of rows) {
+    for (const [field] of TOKEN_FIELDS) {
+      const count = row[field];
+      if (count != null) totals[field] = (totals[field] ?? 0n) + BigInt(count);
+    }
+  }
+  return totals;
+}
+
+function clientGroups(usage: ClientTokenUsage[], grouping: Exclude<Grouping, "model">) {
+  const groups = new Map<string, { label: string; rows: TokenUsage[] }>();
+  for (const row of usage) {
+    const client = CLIENT_LABEL[row.client];
+    const key = grouping === "client" ? row.client : JSON.stringify([row.client, row.model]);
+    const label = grouping === "client" ? client : `${row.model ?? "Unknown model"} · ${client}`;
+    const group = groups.get(key);
+    if (group) group.rows.push(row);
+    else groups.set(key, { label, rows: [row] });
+  }
+  return Array.from(groups, ([key, group]) => ({ key, label: group.label, totals: sumUsage(group.rows) }));
+}
 
 function displayState(run: AgentRun, now: number): RunState {
   if (run.state === "finished") return "finished";
@@ -67,15 +96,18 @@ export function CardAgentActivity({ run, statusSince }: { run: AgentRun; statusS
 }
 
 export function AgentActivityDetails({ card }: { card: Card }) {
-  const { agentRun: run, agentUsage } = card;
+  const { agentRun: run, agentUsage, agentUsageByClient } = card;
   const usage = agentUsage ?? run?.usage ?? [];
-  const totalTokens = agentUsage?.reduce(
-    (total, model) => total + BigInt(model.inputTokens) + BigInt(model.outputTokens),
-    0n,
-  );
+  const byClient = agentUsageByClient ?? [];
+  const totals = sumUsage(usage);
+  const [grouping, setGrouping] = useState<Grouping>("model");
+  const selectedGrouping = byClient.length > 0 ? grouping : "model";
+  const groups = selectedGrouping === "model"
+    ? usage.map((row) => ({ key: JSON.stringify(row.model), label: row.model ?? "Unknown model", totals: sumUsage([row]) }))
+    : clientGroups(byClient, selectedGrouping);
   const now = useRunTime(run);
   const heading = useId();
-  if (!run && !usage.length) return null;
+  const groupingId = useId();
   return (
     <section className="details-section agent-activity" aria-labelledby={heading}>
       <h3 id={heading}>Agent activity</h3>
@@ -83,23 +115,39 @@ export function AgentActivityDetails({ card }: { card: Card }) {
         <p>{CLIENT_LABEL[run.client]} <span aria-hidden="true">·</span> <RunSummary run={run} now={now} /></p>
         <p>Last reported <time dateTime={run.updatedAt}>{new Date(run.updatedAt).toLocaleString()}</time></p>
       </div>}
-      {usage.length > 0 && <div className="agent-usage">
+      <div className="agent-usage">
         <h4>Recorded tokens</h4>
-        {totalTokens !== undefined && <p className="agent-usage-total">
-          Total tokens <strong>{TOKEN_COUNT.format(totalTokens)}</strong>
-        </p>}
-        <ul role="list">
-          {usage.map((tokens) => <li key={JSON.stringify(tokens.model)}>
-            <strong>{tokens.model ?? "Unknown model"}</strong>
+        {usage.length === 0 ? <p className="empty-copy">No token usage reported.</p> : <>
+        <dl className="agent-usage-totals" aria-label={agentUsage ? "Task token totals" : "Latest run token totals"}>
+          <div><dt>{agentUsage ? "Total tokens" : "Latest run tokens"}</dt><dd>{TOKEN_COUNT.format(totals.inputTokens + totals.outputTokens)}</dd></div>
+          <div><dt>Input</dt><dd>{TOKEN_COUNT.format(totals.inputTokens)}</dd></div>
+          <div><dt>Output</dt><dd>{TOKEN_COUNT.format(totals.outputTokens)}</dd></div>
+        </dl>
+        {byClient.length > 0 && <div className="agent-usage-grouping">
+          <label htmlFor={groupingId}>Group tokens by</label>
+          <select id={groupingId} value={selectedGrouping} onChange={(event) => {
+            const value = event.currentTarget.value;
+            if (value === "model" || value === "client" || value === "model-client") setGrouping(value);
+          }}>
+            <option value="model">Model</option>
+            <option value="client">Agent client</option>
+            <option value="model-client">Model and agent client</option>
+          </select>
+        </div>}
+        <ul role="list" aria-label="Token breakdown">
+          {groups.map((group) => <li key={group.key}>
+            <strong>{group.label}</strong>
             <dl>
+              <div><dt>Total</dt><dd>{TOKEN_COUNT.format(group.totals.inputTokens + group.totals.outputTokens)}</dd></div>
               {TOKEN_FIELDS.map(([field, label]) => {
-                const count = tokens[field];
+                const count = group.totals[field];
                 return count == null ? null : <div key={field}><dt>{label}</dt><dd>{TOKEN_COUNT.format(count)}</dd></div>;
               })}
             </dl>
           </li>)}
         </ul>
-      </div>}
+        </>}
+      </div>
     </section>
   );
 }

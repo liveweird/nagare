@@ -29,6 +29,8 @@ export function TaskDetailsFrame({ titleId, label, header, onClose, suspendModal
         if (nextModal && active === document.body) document.getElementById(titleId)?.focus({ preventScroll: true });
         return;
       }
+      // Reopening the frame while a descendant modal is open would put it above that modal.
+      if (dialog.querySelector("dialog:modal")) return;
       const previousFocus = active instanceof HTMLElement && dialog.contains(active) ? active : null;
       if (dialog.open) dialog.close();
       modal.current = nextModal;
@@ -36,9 +38,16 @@ export function TaskDetailsFrame({ titleId, label, header, onClose, suspendModal
       else dialog.show();
       if (previousFocus?.getClientRects().length) previousFocus.focus({ preventScroll: true });
     };
+    const applyAfterAction = (event: Event) => {
+      if (event.target !== dialog) applyLayout();
+    };
     applyLayout();
     narrow.addEventListener("change", applyLayout);
-    return () => narrow.removeEventListener("change", applyLayout);
+    dialog.addEventListener("close", applyAfterAction, true);
+    return () => {
+      narrow.removeEventListener("change", applyLayout);
+      dialog.removeEventListener("close", applyAfterAction, true);
+    };
   }, [fullScreen, suspendModal, titleId]);
 
   useLayoutEffect(() => {
