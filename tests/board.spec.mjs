@@ -406,6 +406,96 @@ test("reconnection recovers a missed move without resetting the open board", asy
     }
 });
 
+test("live status moves animate visible cards while preserving focus and board state", async ({ page, request }) => {
+    const motionProject = { slug: "zz-live-card-motion", name: "Live card motion" };
+    const base = `${origin}/api/v1/projects/${motionProject.slug}`;
+    const lane = "Motion lane";
+    const title = "Follow the moving card";
+    const projectResponse = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: motionProject });
+    expect(projectResponse.status()).toBe(201);
+    const created = await request.post(`${base}/cards`, { headers: ownerHeaders, data: { title, lane } });
+    expect(created.status()).toBe(201);
+    let card = await created.json();
+    async function move(status) {
+        const response = await request.post(`${base}/cards/${card.id}/move`, {
+            headers: ownerHeaders, data: { status, expectedVersion: card.version },
+        });
+        expect(response.ok()).toBe(true);
+        card = await response.json();
+    }
+    await move("ready");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(() => {
+        const animate = Element.prototype.animate;
+        window.cardMotions = [];
+        Element.prototype.animate = function (keyframes, options) {
+            const animation = animate.call(this, keyframes, options);
+            if (this.hasAttribute("data-board-card-motion")) {
+                animation.pause();
+                animation.currentTime = 0;
+                window.cardMotions.push({ animation, element: this });
+            }
+            return animation;
+        };
+    });
+
+    await openOwnerBoard(page, `${origin}/boards/${motionProject.slug}`);
+    const board = page.getByRole("region", { name: `${motionProject.name} Kanban board` });
+    const laneToggle = board.getByRole("button", { name: /^Motion lane/ });
+    const link = board.getByRole("link", { name: `Open ${title}`, exact: true });
+    const motion = board.locator(`[data-board-card="${card.id}"] [data-board-card-motion]`);
+    await link.click();
+    const details = page.getByRole("complementary", { name: `Card details: ${title}` });
+    const detailStatus = details.locator(".detail-status");
+    await expect(detailStatus).toHaveText("Ready");
+    await link.focus();
+    const scroll = await board.evaluate((element) => { element.scrollLeft = 24; return element.scrollLeft; });
+    expect(scroll).toBeGreaterThan(0);
+    const start = await motion.boundingBox();
+    expect(start).not.toBeNull();
+
+    await move("in_progress");
+    await expect(detailStatus).toHaveText("In progress");
+    await expect(link).toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.cardMotions.length)).toBe(1);
+    const positions = await motion.evaluate((element) => {
+        const { animation, element: animatedElement } = window.cardMotions[0];
+        if (animatedElement !== element) throw new Error("The new card tile should be the animated element");
+        const before = element.getBoundingClientRect();
+        const duration = animation.effect.getComputedTiming().duration;
+        animation.currentTime = duration / 2;
+        const midway = element.getBoundingClientRect();
+        animation.finish();
+        const after = element.getBoundingClientRect();
+        return { before: before.x, midway: midway.x, after: after.x };
+    });
+    expect(positions.before).toBeCloseTo(start.x, 0);
+    expect(positions.midway).toBeGreaterThan(positions.before);
+    expect(positions.midway).toBeLessThan(positions.after);
+    expect(await board.evaluate((element) => element.scrollLeft)).toBe(scroll);
+
+    await move("on_hold");
+    await expect(detailStatus).toHaveText("On hold");
+    await expect(link).toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.cardMotions.length)).toBe(2);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(() => page.evaluate(() => window.cardMotions[1].animation.playState)).toBe("idle");
+    const heading = details.getByRole("heading", { name: title, exact: true });
+    await heading.focus();
+    await move("ready");
+    await expect(detailStatus).toHaveText("Ready");
+    await expect(heading).toBeFocused();
+    expect(await page.evaluate(() => window.cardMotions.length)).toBe(2);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await laneToggle.click();
+    await move("in_progress");
+    await expect(detailStatus).toHaveText("In progress");
+    await expect(laneToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(link).toHaveCount(0);
+    expect(await page.evaluate(() => window.cardMotions.length)).toBe(2);
+});
+
 test("card details update live and a stale editor keeps its draft", async ({ page, context, request }) => {
     const title = "Edit card details across two tabs";
     const created = await request.post(cardsUrl, {

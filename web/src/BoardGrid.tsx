@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { BoardCardMotion } from "./BoardCardMotion";
 import { useColumnColors } from "./columnColors";
 import { ChevronIcon } from "./icons";
 import { RelationshipLines } from "./RelationshipLines";
@@ -30,6 +31,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
   const [collapsedStatuses, setCollapsedStatuses] = useState(new Set(COLLAPSIBLE_STATUSES));
   const [collapsedLanes, setCollapsedLanes] = useState(new Set<string>());
   const [narrowStatus, setNarrowStatus] = useState<Status>("ready");
+  const [previousSelection, setPreviousSelection] = useState<Pick<Card, "id" | "status" | "lane">>();
   const [dropStatus, setDropStatus] = useState<Status | null>(null);
   const draggedCard = useRef<Card | null>(null);
   const columnColors = useColumnColors(projectSlug);
@@ -53,14 +55,20 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
   }, [cards]);
 
   const selected = selectedId ? cards.find((card) => card.id === selectedId) : undefined;
-  const selectedStatus = selected?.status;
-  const selectedLane = selected?.lane;
-  useLayoutEffect(() => {
-    if (selectedStatus === undefined || selectedLane === undefined) return;
-    setNarrowStatus(selectedStatus);
-    setCollapsedStatuses((previous) => previous.has(selectedStatus) ? toggled(previous, selectedStatus) : previous);
-    setCollapsedLanes((previous) => previous.has(selectedLane) ? toggled(previous, selectedLane) : previous);
-  }, [selectedId, selectedStatus, selectedLane]);
+  const selectionChanged = selected?.id !== previousSelection?.id;
+  const statusChanged = selected?.status !== previousSelection?.status;
+  const laneChanged = selected?.lane !== previousSelection?.lane;
+  if (selectionChanged || statusChanged || laneChanged) {
+    // Reveal the destination in the same commit that moves the selected tile.
+    setPreviousSelection(selected && { id: selected.id, status: selected.status, lane: selected.lane });
+    if (selected && (selectionChanged || statusChanged)) {
+      setNarrowStatus(selected.status);
+      if (collapsedStatuses.has(selected.status)) setCollapsedStatuses(toggled(collapsedStatuses, selected.status));
+    }
+    if (selected && (selectionChanged || laneChanged) && collapsedLanes.has(selected.lane)) {
+      setCollapsedLanes(toggled(collapsedLanes, selected.lane));
+    }
+  }
 
   const visibleLanes = lanes.length > 0 ? lanes : ["General"];
   const count = (status: Status) => Array.from(columns.get(status)?.values() ?? [])
@@ -122,7 +130,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
           {STATUSES.map((status) => <option key={status} value={status}>{STATUS_LABEL[status]} ({count(status)})</option>)}
         </select>
       </div>
-      <div className="board-scroll" role="region" aria-label={`${projectName} Kanban board`} tabIndex={0}>
+      <BoardCardMotion key={projectSlug} projectName={projectName} cards={cards}>
         <div
           className="swimlane-grid"
           data-lines={showLines || undefined}
@@ -172,7 +180,9 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
                         role={pile.length > 0 ? "group" : undefined} aria-labelledby={pile.length > 0 ? `${labelId} ${prefix}-${status}` : undefined}>
                         {collapsed && pile.length > 0
                           ? <button className="collapsed-stack" aria-label={`Show ${pile.length} cards in ${STATUS_LABEL[status]}, ${lane}`} onClick={() => toggleStatus(status)}>{pile.length}</button>
-                          : pile.map((card) => <div key={card.id} data-board-card={card.id} draggable onDragStart={(event) => startDragging(event, card)} onDragEnd={stopDragging}>{renderCard(card)}</div>)}
+                          : pile.map((card) => <div key={card.id} data-board-card={card.id} draggable onDragStart={(event) => startDragging(event, card)} onDragEnd={stopDragging}>
+                            <div data-board-card-motion>{renderCard(card)}</div>
+                          </div>)}
                       </div>
                     );
                   })}
@@ -182,7 +192,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
           })}
           {showLines && <RelationshipLines cards={cards} selectedId={selectedId} />}
         </div>
-      </div>
+      </BoardCardMotion>
     </div>
   );
 }

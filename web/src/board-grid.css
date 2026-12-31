@@ -242,6 +242,10 @@
   min-inline-size: 0;
 }
 
+[data-board-card-motion] {
+  position: relative;
+}
+
 .swimlane-cell .card-link {
   overflow-wrap: anywhere;
 }

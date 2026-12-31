@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 (2026-12-31)
+
+### Added
+
+- Visible cards slide between status columns when the board receives an update. The board keeps its open card, focus, scroll position, and collapsed lanes. Nagare respects the browser’s reduced-motion setting.
+
+### Upgrading from 0.8.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in again.
+
 ## 0.8.0 (2026-12-31)
 
 ### Added
