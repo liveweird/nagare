@@ -268,6 +268,13 @@ export class NagareApi {
     });
   }
 
+  reorderCard(project: string, card: Card, beforeCardId?: string): Promise<Card> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ expectedVersion: card.version, ...(beforeCardId ? { beforeCardId } : {}) }),
+    });
+  }
+
   requestAttention(project: string, card: Card, question: string, blocking: boolean): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/attention`, {
       method: "POST",

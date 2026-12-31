@@ -496,6 +496,176 @@ test("live status moves animate visible cards while preserving focus and board s
     expect(await page.evaluate(() => window.cardMotions.length)).toBe(2);
 });
 
+async function seedBoard(request, project, cards) {
+    const base = `${origin}/api/v1/projects/${project.slug}`;
+    const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: project });
+    expect(created.status()).toBe(201);
+    const imported = await request.post(`${base}/imports/structured`, {
+        headers: ownerHeaders,
+        data: { requestId: project.slug, cards: cards.map((card, index) => ({ ref: String(index), ...card })) },
+    });
+    expect(imported.status()).toBe(201);
+    return { base, url: `${origin}/boards/${project.slug}`, ids: (await imported.json()).cardIds };
+}
+
+test("the board switches grouping and supports bookmarks for a single lane and its cards", async ({ page, request }) => {
+    const project = { slug: "zz-lane-view-check", name: "Lane view check" };
+    const lane = "API / café #2";
+    const { url, ids } = await seedBoard(request, project, [
+        { title: "First API task", lane, status: "ready" },
+        { title: "Studio task", lane: "Studio", status: "ready" },
+        { title: "Second API task", lane, status: "ready" },
+    ]);
+    await openOwnerBoard(page, url);
+    const board = page.getByRole("region", { name: `${project.name} Kanban board` });
+    const grouping = page.getByRole("button", { name: "Group by lane", exact: true });
+    const laneLink = board.getByRole("link", { name: lane, exact: true });
+    const cardLink = board.getByRole("link", { name: "Open First API task", exact: true });
+    const details = page.getByRole("complementary", { name: "Card details: First API task" });
+    await expect(grouping).toHaveAttribute("aria-pressed", "true");
+    await expect(laneLink).toBeVisible();
+    await cardLink.click();
+
+    await grouping.press("Enter");
+    await expect(grouping).toBeFocused();
+    await expect(grouping).toHaveAttribute("aria-pressed", "false");
+    await expect(laneLink).toHaveCount(0);
+    await expect(board.getByRole("group", { name: "Ready", exact: true }).getByRole("link", { name: /^Open / }))
+        .toHaveText(["First API task", "Studio task", "Second API task"]);
+    await expect(details).toBeVisible();
+    await grouping.click();
+    await details.getByRole("button", { name: "Close card details" }).click();
+
+    const laneUrl = `${url}/lanes/${encodeURIComponent(lane)}`;
+    await expect(laneLink).toHaveAttribute("href", new URL(laneUrl).pathname);
+    await laneLink.press("Enter");
+    await expect(page).toHaveURL(laneUrl);
+    const allLanes = page.getByRole("link", { name: "All lanes", exact: true });
+    await expect(allLanes).toBeFocused();
+    await expect(board.getByRole("link", { name: "Open Studio task", exact: true })).toHaveCount(0);
+    await expect(board.getByRole("link", { name: "Open Second API task", exact: true })).toBeVisible();
+    await cardLink.click();
+    await expect(page).toHaveURL(`${laneUrl}/cards/${ids[0]}`);
+    await expect(details).toBeVisible();
+
+    await page.reload();
+    await signInOwner(page);
+    await expect(page).toHaveURL(`${laneUrl}/cards/${ids[0]}`);
+    await expect(details).toBeVisible();
+    await details.getByRole("button", { name: "Close card details" }).click();
+    await expect(page).toHaveURL(laneUrl);
+    await allLanes.press("Enter");
+    await expect(page).toHaveURL(url);
+    await expect(grouping).toBeFocused();
+    await expect(board.getByRole("link", { name: "Open Studio task", exact: true })).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(laneUrl);
+    await expect(board.getByRole("link", { name: "Open Studio task", exact: true })).toHaveCount(0);
+});
+
+test("a crowded lane's card pile can collapse independently and follows live rank changes", async ({ page, request }) => {
+    const project = { slug: "zz-board-pile-check", name: "Card pile check" };
+    const { base, url, ids } = await seedBoard(request, project, [
+        { title: "Ready front", lane: "Delivery", status: "ready" },
+        { title: "Ready second", lane: "Delivery", status: "ready" },
+        { title: "Ready third", lane: "Delivery", status: "ready" },
+        { title: "Working front", lane: "Delivery", status: "in_progress" },
+        { title: "Working second", lane: "Delivery", status: "in_progress" },
+        { title: "Support front", lane: "Support", status: "ready" },
+        { title: "Support second", lane: "Support", status: "ready" },
+    ]);
+    await openOwnerBoard(page, url);
+    const board = page.getByRole("region", { name: `${project.name} Kanban board` });
+    const link = (name) => board.getByRole("link", { name: `Open ${name}`, exact: true });
+    const collapse = board.getByRole("button", { name: "Collapse Ready cards in Delivery", exact: true });
+    const expand = board.getByRole("button", { name: "Show 2 more cards in Ready, Delivery", exact: true });
+    await collapse.press("Enter");
+    await expect(expand).toBeFocused();
+    await expect(expand).toHaveAttribute("aria-expanded", "false");
+    await expect(link("Ready front")).toBeVisible();
+    await expect(link("Ready second")).toHaveCount(0);
+    await expect(link("Ready third")).toHaveCount(0);
+    await expect(link("Working second")).toBeVisible();
+    await expect(link("Support second")).toBeVisible();
+
+    await link("Ready front").focus();
+    const card = await request.get(`${base}/cards/${ids[1]}`, { headers: ownerHeaders });
+    expect(card.ok()).toBe(true);
+    const changed = await request.post(`${base}/cards/${ids[1]}/reorder`, {
+        headers: ownerHeaders, data: { expectedVersion: (await card.json()).version, beforeCardId: ids[0] },
+    });
+    expect(changed.ok()).toBe(true);
+    await expect(link("Ready second")).toBeVisible();
+    await expect(link("Ready front")).toHaveCount(0);
+    await expect(expand).toBeFocused();
+    await expand.press("Space");
+    await expect(collapse).toBeFocused();
+    await expect(collapse).toHaveAttribute("aria-expanded", "true");
+    await expect(link("Ready front")).toBeVisible();
+    await expect(link("Ready third")).toBeVisible();
+});
+
+test("dragging cards within a status persists rank across board views and tabs", async ({ page, context, request }) => {
+    const project = { slug: "zz-board-drag-check", name: "Drag rank check" };
+    const cards = [["A1", "Alpha"], ["B1", "Beta"], ["A2", "Alpha"], ["B2", "Beta"], ["A3", "Alpha"], ["B3", "Beta"]]
+        .map(([title, lane]) => ({ title, lane, status: "ready" }));
+    const { base, url, ids } = await seedBoard(request, project, cards);
+    const observer = await context.newPage();
+    function board(tab) {
+        return tab.getByRole("region", { name: `${project.name} Kanban board` });
+    }
+    const tile = (id) => board(page).locator(`[data-board-card="${id}"]`);
+    const grouping = (tab) => tab.getByRole("button", { name: "Group by lane", exact: true });
+    const flatOrder = (tab) => board(tab).getByRole("group", { name: "Ready", exact: true }).getByRole("link", { name: /^Open / });
+    async function drag(fromId, toId, position, beforeCardId) {
+        const from = tile(fromId);
+        const to = tile(toId);
+        await from.scrollIntoViewIfNeeded();
+        await to.scrollIntoViewIfNeeded();
+        const source = await from.boundingBox();
+        const target = await to.boundingBox();
+        expect(source).not.toBeNull();
+        expect(target).not.toBeNull();
+        await page.mouse.move(source.x + 4, source.y + 4);
+        await page.mouse.down();
+        try {
+            const x = target.x + target.width / 2;
+            const y = target.y + (position === "before" ? 5 : target.height - 5);
+            await page.mouse.move(x, y, { steps: 12 });
+            await page.mouse.move(x + 2, y);
+            await expect(to).toHaveAttribute("data-reorder-position", position);
+            const written = page.waitForResponse((response) =>
+                response.url() === `${base}/cards/${fromId}/reorder` && response.request().method() === "POST");
+            await page.mouse.up();
+            const response = await written;
+            expect(response.ok()).toBe(true);
+            expect(response.request().postDataJSON().beforeCardId).toBe(beforeCardId);
+        } finally {
+            await page.mouse.up();
+        }
+    }
+    try {
+        await openOwnerBoard(page, url);
+        await openOwnerBoard(observer, url);
+        await grouping(observer).click();
+        await expect(flatOrder(observer)).toHaveText(["A1", "B1", "A2", "B2", "A3", "B3"]);
+        await drag(ids[0], ids[4], "after", ids[5]);
+        await expect(flatOrder(observer)).toHaveText(["B1", "A2", "B2", "A3", "A1", "B3"]);
+
+        await grouping(page).click();
+        await expect(flatOrder(page)).toHaveText(["B1", "A2", "B2", "A3", "A1", "B3"]);
+        await drag(ids[5], ids[1], "before", ids[1]);
+        await expect(flatOrder(observer)).toHaveText(["B3", "B1", "A2", "B2", "A3", "A1"]);
+        const saved = await request.get(`${base}/board`, { headers: ownerHeaders });
+        expect(saved.ok()).toBe(true);
+        const ordered = (await saved.json()).cards.sort((left, right) => left.rank - right.rank);
+        expect(ordered.map(({ title, lane, status }) => ({ title, lane, status })))
+            .toEqual([cards[5], cards[1], cards[2], cards[3], cards[4], cards[0]]);
+    } finally {
+        await observer.close();
+    }
+});
+
 test("card details update live and a stale editor keeps its draft", async ({ page, context, request }) => {
     const title = "Edit card details across two tabs";
     const created = await request.post(cardsUrl, {

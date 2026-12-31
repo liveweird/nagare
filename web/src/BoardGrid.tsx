@@ -1,13 +1,14 @@
-import { useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { BoardCardMotion } from "./BoardCardMotion";
 import { useColumnColors } from "./columnColors";
 import { ChevronIcon } from "./icons";
 import { RelationshipLines } from "./RelationshipLines";
+import { followWorkspaceLink, laneHref } from "./routes";
 import { STATUSES, STATUS_LABEL, type Card, type Status } from "./types";
+import { useBoardDrag } from "./useBoardDrag";
 import "./board-grid.css";
 
 const COLLAPSIBLE_STATUSES = new Set<Status>(["on_hold", "done"]);
-const CARD_DRAG_TYPE = "application/x-nagare-card";
 
 function toggled<T>(set: Set<T>, value: T): Set<T> {
   const next = new Set(set);
@@ -21,40 +22,49 @@ interface BoardGridProps {
   projectSlug: string;
   cards: Card[];
   lanes: string[];
+  groupByLane?: boolean;
+  focusLane?: string;
+  onOpenLane?: (lane: string) => void;
   showLines: boolean;
   selectedId?: string;
   onMoveCard: (card: Card, status: Status) => void;
+  onReorderCard?: (card: Card, beforeCardId?: string) => void;
   renderCard: (card: Card) => ReactNode;
 }
 
-export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, selectedId, onMoveCard, renderCard }: BoardGridProps) {
+export function BoardGrid({ projectName, projectSlug, cards, lanes, groupByLane = true, focusLane, onOpenLane, showLines, selectedId, onMoveCard, onReorderCard, renderCard }: BoardGridProps) {
   const [collapsedStatuses, setCollapsedStatuses] = useState(new Set(COLLAPSIBLE_STATUSES));
   const [collapsedLanes, setCollapsedLanes] = useState(new Set<string>());
+  const [collapsedPiles, setCollapsedPiles] = useState(new Set<string>());
   const [narrowStatus, setNarrowStatus] = useState<Status>("ready");
   const [previousSelection, setPreviousSelection] = useState<Pick<Card, "id" | "status" | "lane">>();
-  const [dropStatus, setDropStatus] = useState<Status | null>(null);
-  const draggedCard = useRef<Card | null>(null);
+  const drag = useBoardDrag(cards, onMoveCard, onReorderCard);
   const columnColors = useColumnColors(projectSlug);
   const prefix = useId();
+  const grouped = groupByLane || focusLane !== undefined;
+  const visibleCards = useMemo(() => focusLane === undefined ? cards : cards.filter((card) => card.lane === focusLane), [cards, focusLane]);
   const columns = useMemo(() => {
-    const byStatus = new Map<Status, Map<string, Card[]>>();
-    for (const card of cards) {
+    const byStatus = new Map<Status, Map<string | null, Card[]>>();
+    for (const card of visibleCards) {
       let column = byStatus.get(card.status);
       if (!column) {
         column = new Map();
         byStatus.set(card.status, column);
       }
-      const lane = column.get(card.lane);
+      const row = grouped ? card.lane : null;
+      const lane = column.get(row);
       if (lane) lane.push(card);
-      else column.set(card.lane, [card]);
+      else column.set(row, [card]);
     }
     for (const column of byStatus.values()) {
       for (const pile of column.values()) pile.sort((left, right) => left.rank - right.rank);
     }
     return byStatus;
-  }, [cards]);
+  }, [grouped, visibleCards]);
 
-  const selected = selectedId ? cards.find((card) => card.id === selectedId) : undefined;
+  const laneStateKey = (lane: string) => JSON.stringify([focusLane, lane]);
+  const pileStateKey = (lane: string, status: Status) => JSON.stringify([lane, status]);
+  const selected = selectedId ? visibleCards.find((card) => card.id === selectedId) : undefined;
   const selectionChanged = selected?.id !== previousSelection?.id;
   const statusChanged = selected?.status !== previousSelection?.status;
   const laneChanged = selected?.lane !== previousSelection?.lane;
@@ -65,53 +75,26 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
       setNarrowStatus(selected.status);
       if (collapsedStatuses.has(selected.status)) setCollapsedStatuses(toggled(collapsedStatuses, selected.status));
     }
-    if (selected && (selectionChanged || laneChanged) && collapsedLanes.has(selected.lane)) {
-      setCollapsedLanes(toggled(collapsedLanes, selected.lane));
+    if (selected && (selectionChanged || laneChanged)) {
+      const laneKey = laneStateKey(selected.lane);
+      if (collapsedLanes.has(laneKey)) setCollapsedLanes(toggled(collapsedLanes, laneKey));
+    }
+    if (grouped && selected && selectionChanged) {
+      const pileKey = pileStateKey(selected.lane, selected.status);
+      const firstCard = columns.get(selected.status)?.get(selected.lane)?.[0];
+      if (firstCard?.id !== selected.id && collapsedPiles.has(pileKey)) {
+        setCollapsedPiles(toggled(collapsedPiles, pileKey));
+      }
     }
   }
 
-  const visibleLanes = lanes.length > 0 ? lanes : ["General"];
+  const groupedLanes = focusLane !== undefined ? [focusLane] : lanes.length > 0 ? lanes : ["General"];
+  const rows = grouped ? groupedLanes : [null];
   const count = (status: Status) => Array.from(columns.get(status)?.values() ?? [])
     .reduce((total, pile) => total + pile.length, 0);
   const toggleStatus = (status: Status) => {
     if (status === narrowStatus && !collapsedStatuses.has(status)) setNarrowStatus("ready");
     setCollapsedStatuses((previous) => toggled(previous, status));
-  };
-
-  const stopDragging = () => {
-    draggedCard.current = null;
-    setDropStatus(null);
-  };
-  const startDragging = (event: DragEvent, card: Card) => {
-    draggedCard.current = card;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData(CARD_DRAG_TYPE, card.id);
-  };
-  const dropTarget = (status: Status) => {
-    const draggingHere = (event: DragEvent) => {
-      const card = draggedCard.current;
-      return card && card.status !== status && event.dataTransfer.types.includes(CARD_DRAG_TYPE) && cards.some((current) => current.id === card.id);
-    };
-    return {
-      "data-drop-target": dropStatus === status || undefined,
-      onDragOver: (event: DragEvent) => {
-        if (!draggingHere(event)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        setDropStatus(status);
-      },
-      onDragLeave: (event: DragEvent) => {
-        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-        setDropStatus((current) => current === status ? null : current);
-      },
-      onDrop: (event: DragEvent) => {
-        const card = draggedCard.current;
-        if (!card || !draggingHere(event) || event.dataTransfer.getData(CARD_DRAG_TYPE) !== card.id) return;
-        event.preventDefault();
-        stopDragging();
-        onMoveCard(card, status);
-      },
-    };
   };
 
   return (
@@ -130,7 +113,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
           {STATUSES.map((status) => <option key={status} value={status}>{STATUS_LABEL[status]} ({count(status)})</option>)}
         </select>
       </div>
-      <BoardCardMotion key={projectSlug} projectName={projectName} cards={cards}>
+      <BoardCardMotion key={projectSlug} projectName={projectName} cards={visibleCards}>
         <div
           className="swimlane-grid"
           data-lines={showLines || undefined}
@@ -141,7 +124,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
             {STATUSES.map((status) => {
               const collapsed = collapsedStatuses.has(status);
               return (
-                <header className={`swimlane-status status-${status}`} key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...dropTarget(status)}>
+                <header className={`swimlane-status status-${status}`} key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...drag.statusTarget(status)}>
                   <h2 className={collapsed ? "sr-only" : undefined} id={`${prefix}-${status}`}>{STATUS_LABEL[status]}</h2>
                   {!collapsed && <span className="status-count">{count(status)}</span>}
                   {COLLAPSIBLE_STATUSES.has(status) && (
@@ -158,31 +141,58 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
               );
             })}
           </div>
-          {visibleLanes.map((lane, index) => {
-            const expanded = !collapsedLanes.has(lane);
-            const laneCount = cards.filter((card) => card.lane === lane).length;
-            const labelId = `${prefix}-lane-${index}`;
+          {rows.map((lane, index) => {
+            const laneKey = lane === null ? undefined : laneStateKey(lane);
+            const expanded = laneKey === undefined || !collapsedLanes.has(laneKey);
+            const laneCount = lane === null ? 0 : visibleCards.filter((card) => card.lane === lane).length;
+            const labelId = lane === null ? undefined : `${prefix}-lane-${index}`;
             return (
-              <section className="swimlane" key={lane} aria-labelledby={labelId}>
-                <header className="swimlane-label">
-                  <h3 id={labelId}>
-                    <button aria-expanded={expanded} onClick={() => setCollapsedLanes((previous) => toggled(previous, lane))}>
-                      <ChevronIcon /><span>{lane}</span><span className="lane-count">{laneCount}</span>
+              <section className="swimlane" key={lane === null ? "ungrouped" : `lane:${lane}`} aria-labelledby={labelId}>
+                {lane !== null && laneKey !== undefined && <header className="swimlane-label">
+                  <div className="swimlane-heading">
+                    <button type="button" aria-label={`${lane} ${laneCount}`} aria-expanded={expanded}
+                      onClick={() => setCollapsedLanes((previous) => toggled(previous, laneKey))}>
+                      <ChevronIcon />
                     </button>
-                  </h3>
-                </header>
+                    <h3 id={labelId}>{onOpenLane && focusLane === undefined
+                      ? <a href={laneHref(projectSlug, lane)} onClick={(event) => followWorkspaceLink(event, () => onOpenLane(lane))}>{lane}</a>
+                      : lane}</h3>
+                    <span className="lane-count">{laneCount}</span>
+                  </div>
+                </header>}
                 {expanded && <div className="swimlane-cells">
                   {STATUSES.map((status) => {
                     const pile = columns.get(status)?.get(lane) ?? [];
                     const collapsed = collapsedStatuses.has(status);
+                    const pileKey = lane !== null && pile.length > 1 ? pileStateKey(lane, status) : undefined;
+                    const pileCollapsed = pileKey !== undefined && collapsedPiles.has(pileKey);
+                    const renderedCards = collapsed ? [] : pileCollapsed ? pile.slice(0, 1) : pile;
+                    const statusId = `${prefix}-${status}`;
+                    const hiddenCount = pile.length - 1;
+                    const pileToggle = pileKey !== undefined && <button key="pile-toggle" type="button" className="pile-toggle" aria-expanded={!pileCollapsed}
+                      aria-label={pileCollapsed
+                        ? `Show ${hiddenCount} more ${hiddenCount === 1 ? "card" : "cards"} in ${STATUS_LABEL[status]}, ${lane}`
+                        : `Collapse ${STATUS_LABEL[status]} cards in ${lane}`}
+                      onClick={(event) => {
+                        event.currentTarget.focus({ preventScroll: true });
+                        setCollapsedPiles((previous) => toggled(previous, pileKey));
+                      }}>
+                      {pileCollapsed ? <><span aria-hidden="true">…</span> {hiddenCount} more</> : "Collapse"}
+                    </button>;
                     return (
-                      <div className="swimlane-cell" key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined} {...dropTarget(status)}
-                        role={pile.length > 0 ? "group" : undefined} aria-labelledby={pile.length > 0 ? `${labelId} ${prefix}-${status}` : undefined}>
-                        {collapsed && pile.length > 0
-                          ? <button className="collapsed-stack" aria-label={`Show ${pile.length} cards in ${STATUS_LABEL[status]}, ${lane}`} onClick={() => toggleStatus(status)}>{pile.length}</button>
-                          : pile.map((card) => <div key={card.id} data-board-card={card.id} draggable onDragStart={(event) => startDragging(event, card)} onDragEnd={stopDragging}>
+                      <div className="swimlane-cell" key={status} data-column-color={columnColors[status]} data-narrow={narrowStatus === status || undefined} data-collapsed={collapsed || undefined}
+                        {...drag.pileTarget(status, lane ?? undefined, renderedCards)}
+                        role={pile.length > 0 ? "group" : undefined}
+                        aria-labelledby={pile.length > 0 ? (labelId ? `${labelId} ${statusId}` : statusId) : undefined}>
+                        {collapsed ? pile.length > 0 && (
+                          <button type="button" className="collapsed-stack" aria-label={`Show ${pile.length} cards in ${STATUS_LABEL[status]}${lane === null ? "" : `, ${lane}`}`} onClick={() => toggleStatus(status)}>{pile.length}</button>
+                        ) : renderedCards.flatMap((card, index) => {
+                          const tile = <div key={card.id} data-board-card={card.id} data-reorder-position={drag.insertionPosition(card.id)} draggable
+                            onDragStart={(event) => drag.startDragging(event, card)} onDragEnd={drag.stopDragging}>
                             <div data-board-card-motion>{renderCard(card)}</div>
-                          </div>)}
+                          </div>;
+                          return index === 0 && pileToggle ? [tile, pileToggle] : [tile];
+                        })}
                       </div>
                     );
                   })}
@@ -190,7 +200,7 @@ export function BoardGrid({ projectName, projectSlug, cards, lanes, showLines, s
               </section>
             );
           })}
-          {showLines && <RelationshipLines cards={cards} selectedId={selectedId} />}
+          {showLines && <RelationshipLines cards={visibleCards} selectedId={selectedId} />}
         </div>
       </BoardCardMotion>
     </div>

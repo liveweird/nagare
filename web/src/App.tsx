@@ -19,9 +19,13 @@ import { StructuredImporter } from "./StructuredImporter";
 import { TaskDetailsFrame } from "./TaskDetailsFrame";
 import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type ImportCandidate, type ImportPreview, type ImportSkip, type Project, type Status } from "./types";
 
-type View = { type: "needs" } | { type: "board"; project: string } | { type: "archive"; project: string } | { type: "changelog" };
+type View = { type: "needs" } | { type: "board"; project: string; lane?: string } | { type: "archive"; project: string } | { type: "changelog" };
 
 const EMPTY_BOARD: Board = { cards: [] };
+
+function cardListRoute(project: string, location: CardLocation, lane?: string): WorkspaceRoute {
+  return location === "archive" ? { type: "archive", project } : { type: "board", project, lane };
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong";
@@ -378,7 +382,8 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
   const archivedCard = routeProject && cardId ? workspace.archives[routeProject]?.cards.find((card) => card.id === cardId) : undefined;
   const storedLocation = activeCard && (!archivedCard || activeCard.version >= archivedCard.version) ? "board" : archivedCard ? "archive" : undefined;
   const location = route.type === "card" ? route.location ?? storedLocation : route.type;
-  const view: View = routeProject && location === "board" ? { type: "board", project: routeProject }
+  const routeLane = "lane" in route ? route.lane : undefined;
+  const view: View = routeProject && location === "board" ? { type: "board", project: routeProject, lane: routeLane }
     : routeProject && location === "archive" ? { type: "archive", project: routeProject }
     : route.type === "changelog" ? { type: "changelog" } : { type: "needs" };
   const viewRef = useRef(view);
@@ -449,6 +454,10 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
     if (!authenticated || !projectAvailable || route.type !== "card" || route.location) return;
     const resolveLocation = (resolvedLocation: CardLocation) => {
       if (routeRef.current !== route) return;
+      if (resolvedLocation === "archive" && route.lane !== undefined) {
+        navigate({ ...route, location: "archive", lane: undefined }, true);
+        return;
+      }
       const resolved = { ...route, location: resolvedLocation };
       routeRef.current = resolved;
       setRoute(resolved);
@@ -467,13 +476,13 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
       setCardReadError({ route, message });
     });
     return () => controller.abort();
-  }, [api, authenticated, projectAvailable, route, storedLocation, onInvalid, workspace.storeLinkedCard]);
+  }, [api, authenticated, navigate, projectAvailable, route, storedLocation, onInvalid, workspace.storeLinkedCard]);
 
   const selectedCard = route.type === "card" && location ? (location === "archive" ? archivedCard : activeCard) ?? null : null;
   useEffect(() => {
     if (selectedCard) previouslyVisibleCard.current = route;
     else if (route.type === "card" && route.location && previouslyVisibleCard.current === route) {
-      navigate({ type: route.location, project: route.project }, true);
+      navigate(cardListRoute(route.project, route.location, route.lane), true);
     }
   }, [navigate, route, selectedCard]);
 
@@ -542,15 +551,18 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
   }, [api, authenticated, onInvalid, refreshWorkspace, workspace.loadArchive, workspace.loadBoard]);
 
   const selectProject = (project: string) => navigate({ type: "board", project });
+  const openLane = (project: string, lane: string) => navigate({ type: "board", project, lane });
   const openArchive = (project: string) => navigate({ type: "archive", project });
   const openCard = (project: string, cardId: string, cardLocation?: CardLocation) => {
-    navigate({ type: "card", project, cardId, location: cardLocation });
+    const current = routeRef.current;
+    const lane = cardLocation !== "archive" && "lane" in current && current.project === project ? current.lane : undefined;
+    navigate({ type: "card", project, cardId, location: cardLocation, lane });
   };
   const closeCard = (project: string, cardLocation: CardLocation, removedCardId?: string) => {
     const current = routeRef.current;
     if (current.type !== "card" || current.project !== project || current.location !== cardLocation ||
         (removedCardId !== undefined && current.cardId !== removedCardId)) return;
-    const destination = { type: cardLocation, project };
+    const destination = cardListRoute(project, cardLocation, current.lane);
     if (removedCardId === undefined && window.history.state?.nagareReturnHref === routeHref(destination)) {
       if (pendingDetailClose.current) return;
       pendingDetailClose.current = true;
@@ -645,13 +657,16 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
             api={api}
             project={currentProject}
             board={currentBoard}
+            focusLane={view.lane}
             selectedCard={selectedCard}
             suspendCardModal={agentTokensProject !== null || projectToolsProject !== null}
             onSelect={(card) => openCard(currentProject.slug, card.id, "board")}
             onCloseDetails={() => closeCard(currentProject.slug, "board")}
+            onOpenLane={(lane) => openLane(currentProject.slug, lane)}
+            onShowAllLanes={() => selectProject(currentProject.slug)}
             onOpenArchive={() => openArchive(currentProject.slug)}
             onOpenTools={(trigger) => { projectToolsTrigger.current = trigger; setProjectToolsProject(currentProject); }}
-            onImportCommitted={() => { void workspace.loadBoard(currentProject.slug); }}
+            onImportCommitted={() => workspace.loadBoard(currentProject.slug)}
             onCardAdded={(card) => { workspace.storeCreatedCard(currentProject.slug, card); void workspace.loadBoard(currentProject.slug); }}
             onCardUpdated={(card) => { workspace.storeUpdatedCard(currentProject.slug, card); void workspace.loadBoard(currentProject.slug); }}
             onCardArchived={(card) => {
@@ -758,19 +773,24 @@ function NeedsYou({ projects, boards, onOpen }: { projects: Project[]; boards: R
   );
 }
 
-function BoardView({ api, project, board, selectedCard, suspendCardModal, onSelect, onCloseDetails, onOpenArchive, onOpenTools, onImportCommitted, onCardAdded, onCardUpdated, onCardArchived, onError }: {
-  api: NagareApi; project: Project; board: Board; selectedCard: Card | null; suspendCardModal: boolean;
-  onSelect: (card: Card) => void; onCloseDetails: () => void; onOpenArchive: () => void; onOpenTools: (trigger: HTMLButtonElement) => void; onImportCommitted: () => void;
+function BoardView({ api, project, board, focusLane, selectedCard, suspendCardModal, onSelect, onCloseDetails, onOpenLane, onShowAllLanes,
+  onOpenArchive, onOpenTools, onImportCommitted, onCardAdded, onCardUpdated, onCardArchived, onError }: {
+  api: NagareApi; project: Project; board: Board; focusLane?: string; selectedCard: Card | null; suspendCardModal: boolean;
+  onSelect: (card: Card) => void; onCloseDetails: () => void; onOpenLane: (lane: string) => void; onShowAllLanes: () => void;
+  onOpenArchive: () => void; onOpenTools: (trigger: HTMLButtonElement) => void; onImportCommitted: () => Promise<void>;
   onCardAdded: (card: Card) => void; onCardUpdated: (card: Card) => void; onCardArchived: (card: Card) => void; onError: (error: unknown) => void;
 }) {
   const [showCreate, setShowCreate] = useState(false);
   const [showImport, setShowImport] = useState<"markdown" | "json" | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
+  const [groupByLane, setGroupByLane] = useState(true);
   const [feedbackMove, setFeedbackMove] = useState<{ project: string; cardId: string } | null>(null);
   const lines = useRelationshipLines();
   const layout = useRef<HTMLElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
   const transferTrigger = useRef<HTMLElement>(null);
+  const laneViewControl = useRef<HTMLElement>(null);
+  const pendingLaneFocus = useRef(false);
   const restoreImportFocus = useRef(false);
   const cardTriggers = useRef(new Map<string, HTMLAnchorElement>());
   const pendingCardFocus = useRef<string | null>(null);
@@ -780,7 +800,8 @@ function BoardView({ api, project, board, selectedCard, suspendCardModal, onSele
   const selectedCardId = useRef<string | null>(selectedCard?.id ?? null);
   selectedCardId.current = selectedCard?.id ?? null;
   const lanes = useMemo(() => orderedBoardLanes(board), [board]);
-  useEffect(() => { setShowCreate(false); setShowImport(null); }, [project.slug]);
+  const cardCount = focusLane === undefined ? board.cards.length : board.cards.filter((card) => card.lane === focusLane).length;
+  useEffect(() => { setShowCreate(false); setShowImport(null); }, [project.slug, focusLane]);
   const downloadExport = async () => {
     if (exportBusy) return;
     setExportBusy(true);
@@ -802,7 +823,15 @@ function BoardView({ api, project, board, selectedCard, suspendCardModal, onSele
     restoreImportFocus.current = false;
     if (document.activeElement === document.body) transferTrigger.current?.focus();
   }, [showImport]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (pendingLaneFocus.current) {
+      pendingLaneFocus.current = false;
+      pendingCardFocus.current = null;
+      lastSelectedCard.current = null;
+      pendingMembershipRemoval.current = null;
+      laneViewControl.current?.focus({ preventScroll: true });
+      return;
+    }
     if (selectedCard) {
       lastSelectedCard.current = selectedCard.id;
       return;
@@ -816,42 +845,59 @@ function BoardView({ api, project, board, selectedCard, suspendCardModal, onSele
     pendingCardFocus.current = null;
     lastSelectedCard.current = null;
     pendingMembershipRemoval.current = null;
-  }, [board.cards, selectedCard]);
+  }, [board.cards, focusLane, selectedCard]);
   const closeDetails = () => {
     pendingCardFocus.current = selectedCard?.id ?? null;
     onCloseDetails();
   };
   const clearFeedbackMove = useCallback(() => setFeedbackMove(null), []);
-  const moveDraggedCard = async (card: Card, status: Status) => {
+  const updateDraggedCard = async (card: Card, write: () => Promise<Card>, reconcileRanks = false) => {
+    const key = `${project.slug}:${card.id}`;
+    if (pendingDragMoves.current.has(key)) return;
+    pendingDragMoves.current.add(key);
+    try {
+      const saved = await write();
+      // Reordering can update neighboring ranks without changing their versions.
+      if (reconcileRanks) await onImportCommitted();
+      else onCardUpdated(saved);
+    } catch (error) {
+      if (reconcileRanks && error instanceof ApiError && error.status === 409) await onImportCommitted();
+      onError(error);
+    } finally { pendingDragMoves.current.delete(key); }
+  };
+  const moveDraggedCard = (card: Card, status: Status) => {
     if (card.status === "feedback" && status === "ready") {
       setFeedbackMove({ project: project.slug, cardId: card.id });
       if (selectedCard?.id !== card.id) onSelect(card);
       return;
     }
-    const key = `${project.slug}:${card.id}`;
-    if (pendingDragMoves.current.has(key)) return;
-    pendingDragMoves.current.add(key);
-    try { onCardUpdated(await api.moveCard(project.slug, card, status)); }
-    catch (error) { onError(error); }
-    finally { pendingDragMoves.current.delete(key); }
+    void updateDraggedCard(card, () => api.moveCard(project.slug, card, status));
   };
   return (
     <section ref={layout} className={selectedCard ? "board-layout details-open" : "board-layout"}>
       <div className="board-main">
-        <BoardToolbar projectName={project.name} cardCount={board.cards.length} laneCount={lanes.length}
+        <BoardToolbar projectName={project.name} cardCount={cardCount} laneCount={lanes.length}
+          groupByLane={groupByLane} onToggleGrouping={() => setGroupByLane((grouped) => !grouped)}
+          laneViewControl={(element) => { laneViewControl.current = element; }}
+          focusedLane={focusLane === undefined ? undefined : {
+            name: focusLane, allLanesHref: boardHref(project.slug),
+            onShowAll: () => { pendingLaneFocus.current = true; onShowAllLanes(); },
+          }}
           linesEnabled={lines.enabled} onToggleLines={lines.toggle} legend={<RelationshipLegend />}
           onOpenTools={onOpenTools} createTrigger={createTrigger}
           onCreate={() => { setShowImport(null); setShowCreate(true); }} transferTrigger={transferTrigger}
           onImport={(kind) => { setShowCreate(false); setShowImport(kind); }}
           onExport={() => void downloadExport()} exportBusy={exportBusy}
           archiveHref={archiveHref(project.slug)} onOpenArchive={onOpenArchive} />
-        {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => { setShowCreate(false); createTrigger.current?.focus(); }} onError={onError} />}
+        {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} initialLane={focusLane} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => { setShowCreate(false); createTrigger.current?.focus(); }} onError={onError} />}
         {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onImportCommitted(); if (shouldRestoreFocus) transferTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
         {showImport === "json" && <StructuredImporter key={`json-import:${project.slug}`} api={api} project={project.slug} onImported={onImportCommitted} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
         <BoardGrid key={project.slug} projectSlug={project.slug} projectName={project.name} cards={board.cards} lanes={lanes}
+          groupByLane={groupByLane} focusLane={focusLane} onOpenLane={(lane) => { pendingLaneFocus.current = true; onOpenLane(lane); }}
           showLines={lines.enabled} selectedId={selectedCard?.id}
-          onMoveCard={(card, status) => void moveDraggedCard(card, status)}
-          renderCard={(card) => <BoardCard project={project.slug} card={card} selected={card.id === selectedCard?.id} onSelect={onSelect} linkRef={(element) => {
+          onMoveCard={moveDraggedCard}
+          onReorderCard={(card, beforeCardId) => void updateDraggedCard(card, () => api.reorderCard(project.slug, card, beforeCardId), true)}
+          renderCard={(card) => <BoardCard project={project.slug} card={card} lane={focusLane} selected={card.id === selectedCard?.id} onSelect={onSelect} linkRef={(element) => {
             if (element) cardTriggers.current.set(card.id, element);
             else cardTriggers.current.delete(card.id);
           }} />} />
@@ -1069,7 +1115,7 @@ function MarkdownImporter({ api, project, onImported, onCancel }: { api: NagareA
   );
 }
 
-function BoardCard({ project, card, selected, onSelect, linkRef }: { project: string; card: Card; selected: boolean; onSelect: (card: Card) => void; linkRef: (element: HTMLAnchorElement | null) => void }) {
+function BoardCard({ project, card, lane, selected, onSelect, linkRef }: { project: string; card: Card; lane?: string; selected: boolean; onSelect: (card: Card) => void; linkRef: (element: HTMLAnchorElement | null) => void }) {
   const statusAge = compactAge(card.statusSince);
   const updatedAt = card.updatedAt ? Date.parse(card.updatedAt) : Number.NaN;
   const recentlyUpdated = Number.isFinite(updatedAt) && Date.now() - updatedAt < 60 * 60 * 1_000;
@@ -1079,7 +1125,7 @@ function BoardCard({ project, card, selected, onSelect, linkRef }: { project: st
   const completed = checklist.filter((item) => item.checked).length;
   return (
     <article className={selected ? "board-card selected" : "board-card"}>
-      <a ref={linkRef} className="card-link" href={cardHref(project, card.id)} draggable={false} onClick={(event) => followWorkspaceLink(event, () => onSelect(card))} aria-label={`Open ${card.title}`}><span>{card.title}</span></a>
+      <a ref={linkRef} className="card-link" href={cardHref(project, card.id, lane)} draggable={false} onClick={(event) => followWorkspaceLink(event, () => onSelect(card))} aria-label={`Open ${card.title}`}><span>{card.title}</span></a>
       {(parent || children.length || prerequisites.length || dependents.length || checklist.length) ? <div className="card-signals">
         {parent && <span title={`Subtask of ${parent.title}${parent.archived ? " (archived)" : ""}`}>↳ {parent.title}</span>}
         {children.length > 0 && <span>{children.length} subtask{children.length === 1 ? "" : "s"}</span>}
@@ -1108,9 +1154,9 @@ function BoardCard({ project, card, selected, onSelect, linkRef }: { project: st
   );
 }
 
-function CardCreator({ api, project, lanes, onCreated, onCancel, onError }: { api: NagareApi; project: string; lanes: string[]; onCreated: (card: Card) => void; onCancel: () => void; onError: (error: unknown) => void }) {
+function CardCreator({ api, project, lanes, initialLane, onCreated, onCancel, onError }: { api: NagareApi; project: string; lanes: string[]; initialLane?: string; onCreated: (card: Card) => void; onCancel: () => void; onError: (error: unknown) => void }) {
   const [title, setTitle] = useState("");
-  const [lane, setLane] = useState(lanes[0] ?? "General");
+  const [lane, setLane] = useState(initialLane ?? lanes[0] ?? "General");
   const [externalId, setExternalId] = useState("");
   const [creating, setCreating] = useState(false);
   const field = useId();
@@ -1549,6 +1595,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.10.0</span><h2>Board views and card order</h2><p>Switch lane grouping, open a bookmarkable single-lane view, collapse individual piles, and drag cards to change their rank.</p></article>
       <article><span>0.9.0</span><h2>Live card movement</h2><p>Visible cards slide into their new columns when their status changes. Nagare respects your reduced-motion setting.</p></article>
       <article><span>0.8.0</span><h2>Backend connection status</h2><p>The board header shows when the backend is reachable, being checked, or unreachable. Hover or focus the indicator for details.</p></article>
       <article><span>0.7.1</span><h2>Blood 0.0.28</h2><p>The board now runs on Blood 0.0.28. Your existing database and connection settings stay the same.</p></article>
