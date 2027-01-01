@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Card } from "./types";
+import type { Card, Status } from "./types";
 import { useBoardDrag } from "./useBoardDrag";
 
 const first: Card = {
@@ -20,6 +20,14 @@ function Pile({ cards, onReorder }: { cards: Card[]; onReorder: (card: Card, bef
       data-reorder-position={drag.insertionPosition(card.id)}
       onDragStart={(event) => drag.startDragging(event, card)} onDragEnd={drag.stopDragging}>{card.title}</div>)}
   </div>;
+}
+
+function MoveBoard({ cards, onMove }: { cards: Card[]; onMove: (card: Card, status: Status) => void }) {
+  const drag = useBoardDrag(cards, onMove);
+  return <>
+    {cards.map((card) => <div key={card.id} draggable onDragStart={(event) => drag.startDragging(event, card)}>{card.title}</div>)}
+    <h2 {...drag.statusTarget("in_progress")}>In progress</h2>
+  </>;
 }
 
 function fireDragPosition(target: HTMLElement, type: "dragover" | "drop", dataTransfer: DataTransfer, clientY: number) {
@@ -64,4 +72,30 @@ it("keeps unchanged pile order and places an end drop before the next global ran
   fireDragPosition(lastTile, "drop", moving, 220);
   expect(onReorder).toHaveBeenCalledExactlyOnceWith(dragged, nextRank.id);
   expect(lastTile).not.toHaveAttribute("data-reorder-position");
+});
+
+it("keeps a valid status target across a snapshot and cancels when the source moves", () => {
+  const onMove = vi.fn();
+  const view = render(<MoveBoard cards={[dragged]} onMove={onMove} />);
+  const source = screen.getByText("Dragged");
+  const target = screen.getByRole("heading", { name: "In progress" });
+
+  const valid = new DataTransfer();
+  fireEvent.dragStart(source, { dataTransfer: valid });
+  fireEvent.dragOver(target, { dataTransfer: valid });
+  expect(target).toHaveAttribute("data-drop-target");
+  const updated = { ...dragged, version: 2, description: "Updated while dragging" };
+  view.rerender(<MoveBoard cards={[updated]} onMove={onMove} />);
+  expect(target).toHaveAttribute("data-drop-target");
+  fireEvent.drop(target, { dataTransfer: valid });
+  expect(onMove).toHaveBeenCalledExactlyOnceWith(dragged, "in_progress");
+
+  const stale = new DataTransfer();
+  fireEvent.dragStart(source, { dataTransfer: stale });
+  fireEvent.dragOver(target, { dataTransfer: stale });
+  expect(target).toHaveAttribute("data-drop-target");
+  view.rerender(<MoveBoard cards={[{ ...updated, status: "accepted" }]} onMove={onMove} />);
+  expect(target).not.toHaveAttribute("data-drop-target");
+  fireEvent.drop(target, { dataTransfer: stale });
+  expect(onMove).toHaveBeenCalledTimes(1);
 });
