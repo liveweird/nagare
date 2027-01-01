@@ -16,10 +16,19 @@ const runsPath = cardPath + "/runs";
 const markdownImportPath = projectPath + "/imports/markdown";
 const agentTokensPath = projectPath + "/agent-tokens";
 const revokeTokenPath = agentTokensPath + "/{id}/revoke";
+const browserSessionPath = "/api/v1/browser-session";
 
 const contract = await SwaggerParser.validate("/app/openapi/nagare.yaml");
 const validator = new Ajv2020({ allErrors: true });
 addFormats(validator);
+validator.addFormat("int64", {
+    type: "string",
+    validate(value) {
+        if (!/^-?(?:0|[1-9][0-9]{0,18})$/.test(value)) return false;
+        const number = BigInt(value);
+        return number >= -9_223_372_036_854_775_808n && number <= 9_223_372_036_854_775_807n;
+    },
+});
 
 async function call(method, route, { token, status = 200, params = {}, query = {}, body } = {}) {
     const path = route.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
@@ -40,17 +49,27 @@ async function call(method, route, { token, status = 200, params = {}, query = {
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(10_000),
     });
-    const text = await response.text();
-    const details = route.startsWith(agentTokensPath) ? "" : " returned " + text;
-    assert.equal(response.status, status, method + " " + path + details);
     if (route === agentTokensPath && method === "POST" && status === 201) {
         assert.equal(response.headers.get("cache-control"), "no-store");
     }
-    const mediaType = status < 400 ? "application/json" : "application/problem+json";
-    assert.equal(response.headers.get("content-type")?.split(";")[0], mediaType);
-    const data = JSON.parse(text);
+    return validateResponse(response, operation, status, method + " " + path, route.startsWith(agentTokensPath));
+}
+
+async function validateResponse(response, operation, status, request, redactBody = false) {
+    const text = await response.text();
+    const details = redactBody ? "" : " returned " + text;
+    assert.equal(response.status, status, request + details);
     const described = operation.responses[status] ?? operation.responses.default;
-    assert.ok(validator.validate(described.content[mediaType].schema, data), validator.errorsText() + details);
+    assert.ok(described, `${request} has no declared response for ${status}`);
+    if (described.content === undefined) {
+        assert.equal(text, "", request + " must return an empty body");
+        return;
+    }
+    const mediaType = response.headers.get("content-type")?.split(";")[0];
+    const schema = described.content[mediaType]?.schema;
+    assert.ok(schema, `${request} has no declared ${mediaType} content for ${status}`);
+    const data = mediaType === "application/json" || mediaType.endsWith("+json") ? JSON.parse(text) : text;
+    assert.ok(validator.validate(schema, data), validator.errorsText() + details);
     return data;
 }
 
@@ -1592,4 +1611,124 @@ test("card status history preserves chronological visits and scope through archi
     const otherParams = { project: otherProject, id };
     await call("GET", historyPath, { token: agent, params: otherParams, status: 403 });
     await call("GET", historyPath, { token: owner, params: otherParams, status: 404 });
+});
+
+test("card ID representation agrees across HTTP, MCP and their advertised schemas", async () => {
+    const card = await call("POST", projectPath + "/cards", {
+        token: owner, params: { project }, status: 201, body: { title: "Check canonical card IDs" },
+    });
+    const rpc = await connectMcp(origin, agent);
+    const { tools } = await rpc({ id: 2, method: "tools/list" });
+    const getCard = tools.find(tool => tool.name === "get_card");
+    const httpCardId = contract.components.parameters.Card.schema;
+    const mcpCardId = getCard.inputSchema.properties.cardId;
+    assert.equal(mcpCardId.pattern, httpCardId.pattern);
+    assert.equal(mcpCardId.format, httpCardId.format);
+
+    let messageId = 3;
+    const readMcp = cardId => rpc({
+        id: messageId++, method: "tools/call",
+        params: { name: "get_card", arguments: { project, cardId } },
+    });
+    const maxId = "9223372036854775807";
+    for (const id of [card.id, "9007199254740993", maxId]) {
+        assert.ok(validator.validate(httpCardId, id), validator.errorsText());
+        assert.ok(validator.validate(mcpCardId, id), validator.errorsText());
+    }
+
+    const found = await call("GET", cardPath, { token: agent, params: { project, id: card.id } });
+    const foundMcp = (await readMcp(card.id)).structuredContent;
+    assert.ok(validator.validate(contract.components.schemas.Card, foundMcp), validator.errorsText());
+    assert.deepEqual(foundMcp, found);
+    const missing = await call("GET", cardPath, { token: agent, params: { project, id: maxId }, status: 404 });
+    const missingMcp = await readMcp(maxId);
+    assert.equal(missingMcp.isError, true);
+    assert.ok(missingMcp.content[0].text.includes(missing.detail));
+
+    const invalid = [
+        ["0", 400], ["01", 400], ["+1", 400], ["card-one", 400],
+        ["9223372036854775808", 400], ["10000000000000000000", 400],
+        ["123\n", 404], // The HTTP router rejects encoded control characters before dispatch.
+    ];
+    for (const [id, status] of invalid) {
+        assert.equal(validator.validate(httpCardId, id), false, JSON.stringify(id));
+        assert.equal(validator.validate(mcpCardId, id), false, JSON.stringify(id));
+        await call("GET", cardPath, { token: agent, params: { project, id }, status });
+        const rejected = await readMcp(id);
+        assert.equal(rejected.isError, true);
+        assert.match(rejected.content[0].text, /cardId/);
+    }
+
+    const writeUrl = `${origin}/api/v1/projects/${project}/cards/${card.id}`;
+    for (const [action, fields] of [["move", { status: "new" }], ["reorder", {}]]) {
+        const response = await fetch(`${writeUrl}/${action}`, {
+            method: "POST",
+            headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
+            body: JSON.stringify({ ...fields, expectedVersion: card.version, beforeCardId: "0" + card.id }),
+            signal: AbortSignal.timeout(10_000),
+        });
+        const result = await validateResponse(response, contract.paths[cardPath + "/" + action].post, 400, action);
+        assert.match(result.detail, /beforeCardId/);
+    }
+});
+
+test("HTTP and MCP measure Unicode card titles and lane names in code points", async () => {
+    const title = "😀".repeat(200);
+    const lane = "🧭".repeat(80);
+    const cardsPath = projectPath + "/cards";
+    const httpCard = await call("POST", cardsPath, {
+        token: agent, params: { project }, status: 201, body: { title, lane },
+    });
+    const rpc = await connectMcp(origin, agent);
+    let messageId = 2;
+    const createMcp = input => rpc({
+        id: messageId++, method: "tools/call",
+        params: { name: "create_card", arguments: { project, ...input } },
+    });
+    const response = await createMcp({ title, lane });
+    assert.notEqual(response.isError, true, JSON.stringify(response));
+    for (const card of [httpCard, response.structuredContent]) {
+        assert.equal(card.title, title);
+        assert.equal(card.lane, lane);
+    }
+
+    const schema = contract.paths[cardsPath].post.requestBody.content["application/json"].schema;
+    for (const input of [{ title: title + "😀", lane }, { title, lane: lane + "🧭" }]) {
+        assert.equal(validator.validate(schema, input), false);
+        const rejected = await fetch(`${origin}/api/v1/projects/${project}/cards`, {
+            method: "POST",
+            headers: { Authorization: "Bearer " + agent, "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+            signal: AbortSignal.timeout(10_000),
+        });
+        await validateResponse(rejected, contract.paths[cardsPath].post, 400, "createCard");
+        assert.equal((await createMcp(input)).isError, true);
+    }
+});
+
+test("browser-session responses match the declared content types and parser errors", async () => {
+    const request = async (method, status, { body, contentType = "application/json", sendOrigin = true } = {}) => {
+        const response = await fetch(origin + browserSessionPath, {
+            method,
+            headers: {
+                ...(sendOrigin ? { Origin: origin } : {}),
+                ...(body === undefined ? {} : { "Content-Type": contentType }),
+                "Sec-Fetch-Site": "same-origin",
+                "X-Nagare-Browser": "a".repeat(64),
+            },
+            body,
+            signal: AbortSignal.timeout(10_000),
+        });
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        await validateResponse(response, contract.paths[browserSessionPath][method.toLowerCase()], status, method + " browser session", true);
+        return response;
+    };
+
+    await request("GET", 401);
+    await request("POST", 403, { sendOrigin: false, body: "{}" });
+    await request("POST", 400, { body: "{" });
+    await request("POST", 413, { body: JSON.stringify({ ticket: "a".repeat(5 * 1_024 * 1_024) }) });
+    await request("POST", 415, { body: "{}", contentType: "application/json; charset=iso-8859-1" });
+    const revoked = await request("DELETE", 204);
+    assert.match(revoked.headers.get("set-cookie") ?? "", /^nagare_browser_8080=;/);
 });

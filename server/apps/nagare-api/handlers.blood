@@ -590,12 +590,8 @@ pub fn checklist_handler(principal: Principal, req: http.Request) -> http.Respon
 priv fn parse_before_card_id(value: Option<str>) -> Result<Option<i64>, ()> {
     match value {
         .Some(text) => {
-            let parsed: u64 = try { std.text.parse_u64(text)? } catch {
-                std.Malformed { .. } => return .Err(()),
-                std.Overflow => return .Err(()),
-            }
-            if parsed == 0 || parsed > 9_223_372_036_854_775_807u64 { return .Err(()) }
-            .Ok(.Some(parsed.to_i64()))
+            let .Some(id) = positive_decimal_id(text) else { return .Err(()) }
+            .Ok(.Some(id))
         },
         .None => .Ok(.None),
     }

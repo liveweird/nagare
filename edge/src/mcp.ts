@@ -1,6 +1,7 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { BackendClient, BackendError } from "./backend.js";
+import { cardIdSchema } from "./card-id.js";
 import { cardStatuses, type Card, type StructuredCardInput } from "./domain.js";
 import type { BoardInvalidation } from "./events.js";
 import { projectEvents } from "./project-events.js";
@@ -19,10 +20,6 @@ const externalIdSchema = z.string().refine(value => {
     && codePointCount(value) <= 200
     && !Array.from(value).some(character => character < " " || character === "\u007f");
 }, "External IDs must contain 1 to 200 visible characters on one line without surrounding whitespace");
-const cardIdSchema = z.string().min(1).max(200).refine(value => {
-  return value.trim() === value
-    && !Array.from(value).some(character => character < " " || character === "\u007f");
-}, "Card IDs must contain at most 200 visible characters without surrounding whitespace");
 const eventCursorSchema = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const boardRevisionSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/);
 const browseLimitSchema = z.number().int().min(1).max(50);
@@ -117,7 +114,7 @@ const reportedUsageSchema = z.array(z.object({
   reasoningOutputTokens: reportedTokenCount.nullish(),
 })).max(32).refine(usage => new Set(usage.map(entry => entry.model)).size === usage.length, "Reports require one row per model");
 const cardSchema = z.object({
-  id: z.string(),
+  id: cardIdSchema,
   externalId: externalIdSchema.nullable().optional(),
   title: z.string(),
   lane: z.string(),

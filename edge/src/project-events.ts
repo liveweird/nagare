@@ -1,18 +1,18 @@
 import { EventsError, EventsExtension } from "@modelcontextprotocol/server/ext/events";
 import * as z from "zod/v4";
 import { BackendClient, BackendError } from "./backend.js";
+import { cardIdSchema } from "./card-id.js";
 import { cardStatuses, type ProjectChange } from "./domain.js";
 
 const project = z.string().max(48).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-const cardId = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const actor = z.enum(["owner", "agent"]);
 const inputSchema = z.strictObject({
   project: project.describe("Project slug authorized by this agent token"),
-  cardId: cardId.optional().describe("Watch only this card"),
+  cardId: cardIdSchema.optional().describe("Watch only this card"),
   actor: actor.optional().describe("Limit delivery to changes by the owner or by agents"),
 });
 const payloadSchema = z.strictObject({
-  project, cardId: cardId.nullable(), actor, kind: z.string(),
+  project, cardId: cardIdSchema.nullable(), actor, kind: z.string(),
   fromStatus: z.enum(cardStatuses).nullable(), status: z.enum(cardStatuses).nullable(),
 });
 

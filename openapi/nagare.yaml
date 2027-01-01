@@ -54,9 +54,9 @@ paths:
       description: Check a local browser session using the cookie and its matching browser proof.
       responses:
         '204': { description: The browser session is active. }
-        '401': { description: The browser session is absent or invalid. }
-        '403': { description: The request is outside the configured browser origin. }
-        '404': { description: Local browser sessions are disabled. }
+        '401': { $ref: '#/components/responses/BrowserSessionUnauthorized' }
+        '403': { $ref: '#/components/responses/BrowserSessionOriginRejected' }
+        '404': { $ref: '#/components/responses/BrowserSessionDisabled' }
     post:
       operationId: redeemBrowserTicket
       security: []
@@ -76,17 +76,42 @@ paths:
           headers:
             Set-Cookie:
               schema: { type: string }
-        '401': { description: 'The ticket is invalid, expired or already used.' }
-        '403': { description: The request is outside the configured browser origin. }
-        '404': { description: Local browser sessions are disabled. }
+        '400':
+          description: The gateway could not parse the request body as JSON.
+          content:
+            text/plain:
+              schema: { type: string, const: Bad Request }
+        '401': { $ref: '#/components/responses/BrowserSessionUnauthorized' }
+        '403': { $ref: '#/components/responses/BrowserSessionOriginRejected' }
+        '404': { $ref: '#/components/responses/BrowserSessionDisabled' }
+        '413':
+          description: The JSON request body exceeds the gateway's 5 MiB limit.
+          content:
+            text/plain:
+              schema: { type: string, const: Payload Too Large }
+        '415':
+          description: The JSON request body uses an unsupported charset or content encoding.
+          content:
+            text/plain:
+              schema: { type: string, const: Unsupported Media Type }
+        '500':
+          description: An unexpected gateway error occurred while reading the request body.
+          content:
+            text/plain:
+              schema: { type: string, const: Internal Server Error }
     delete:
       operationId: revokeBrowserSession
       security: []
       description: Revoke a local browser session using the cookie and its matching browser proof.
       responses:
-        '204': { description: The browser session cookie was cleared. }
-        '403': { description: The request is outside the configured browser origin. }
-        '404': { description: Local browser sessions are disabled. }
+        '204':
+          description: The browser session cookie was cleared.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/BrowserSessionUnauthorized' }
+        '403': { $ref: '#/components/responses/BrowserSessionOriginRejected' }
+        '404': { $ref: '#/components/responses/BrowserSessionDisabled' }
   /api/v1/projects:
     get:
       operationId: listProjects
@@ -979,6 +1004,25 @@ components:
             properties:
               expectedVersion: { $ref: '#/components/schemas/Version' }
   responses:
+    BrowserSessionUnauthorized:
+      description: The browser proof, session, or ticket is invalid. Tickets are single-use and expire.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    BrowserSessionOriginRejected:
+      description: The request is outside the configured browser origin.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { const: invalid_origin }
+    BrowserSessionDisabled:
+      description: Local browser sessions are disabled.
+      content:
+        text/plain:
+          schema: { type: string, const: Not Found }
     StructuredImportReceipt:
       description: Card identifiers in input order.
       content:
@@ -1047,7 +1091,9 @@ components:
         revokedAt: { type: ['string', 'null'], format: date-time }
     CardId:
       type: string
-      minLength: 1
+      format: int64
+      pattern: '^[1-9][0-9]{0,18}$'
+      description: Positive signed 64-bit integer as a decimal string without leading zeros.
     ExternalId:
       type: string
       minLength: 1

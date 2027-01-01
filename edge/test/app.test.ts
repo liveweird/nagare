@@ -291,7 +291,7 @@ test("lists and adds card comments through the scoped MCP backend", async () => 
   const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
   const { origin } = await startEdge(webRoot, await listen(api));
 
-  const listed = await callTool(origin, "list_comments", { project: "nagare", cardId: "card/one", before: "42" }, 20);
+  const listed = await callTool(origin, "list_comments", { project: "nagare", cardId: "9007199254740993", before: "42" }, 20);
   assert.deepEqual(listed, {
     comments: [{ id: "41", body: "Most recent", author: "owner", createdAt }],
     nextBefore: "41",
@@ -302,7 +302,7 @@ test("lists and adds card comments through the scoped MCP backend", async () => 
   const unicodeBody = ` ${"😀".repeat(4_000)} `;
   const added = await callTool(origin, "add_comment", {
     project: "nagare",
-    cardId: "card/one",
+    cardId: "9007199254740993",
     body: unicodeBody,
     requestId: "comment.retry-1",
   }, 21) as { comment?: { body?: string }; card?: { commentCount?: number } };
@@ -435,7 +435,7 @@ test("forwards discovery filters and keeps list_cards output compatible", async 
     before: "70",
     limit: 17,
   }, 32);
-  assert.deepEqual(await callTool(origin, "get_card", { project: "nagare", cardId: "card/7" }, 33), cardPayload("card/7"));
+  assert.deepEqual(await callTool(origin, "get_card", { project: "nagare", cardId: "7" }, 33), cardPayload("7"));
   const activity = await callTool(origin, "list_activity", {
     project: "nagare",
     after: "80",
