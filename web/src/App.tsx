@@ -118,7 +118,7 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
     : route.type === "changelog" ? { type: "changelog" } : { type: "needs" };
   const ownerMenu = useRef<HTMLDetailsElement>(null);
   const ownerMenuTrigger = useRef<HTMLElement>(null);
-  const projectToolsTrigger = useRef<HTMLButtonElement | null>(null);
+  const projectToolsTrigger = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
     visibleCollection.current = routeProject && (location === "board" || location === "archive")
@@ -486,7 +486,7 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
   onOpenArchive, onOpenTools, onRefreshBoard, onCardAdded, onCardUpdated, onCardArchived, onError }: {
   api: NagareApi; project: Project; board: Board; boardRead: BoardRead; focusLane?: string; selectedCard: Card | null; suspendCardModal: boolean;
   onSelect: (card: Card) => void; onCloseDetails: () => void; onOpenLane: (lane: string) => void; onShowAllLanes: () => void;
-  onOpenArchive: () => void; onOpenTools: (trigger: HTMLButtonElement) => void; onRefreshBoard: () => Promise<void>;
+  onOpenArchive: () => void; onOpenTools: (trigger: HTMLElement) => void; onRefreshBoard: () => Promise<void>;
   onCardAdded: (card: Card) => void; onCardUpdated: (card: Card) => void; onCardArchived: (card: Card) => void; onError: (error: unknown) => void;
 }) {
   const [showCreate, setShowCreate] = useState(false);
@@ -503,7 +503,7 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
   const lines = useRelationshipLines();
   const layout = useRef<HTMLElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
-  const transferTrigger = useRef<HTMLElement>(null);
+  const optionsTrigger = useRef<HTMLElement>(null);
   const laneViewControl = useRef<HTMLElement>(null);
   const pendingLaneFocus = useRef(false);
   const restoreImportFocus = useRef(false);
@@ -558,7 +558,7 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
   useEffect(() => {
     if (showImport || !restoreImportFocus.current) return;
     restoreImportFocus.current = false;
-    if (document.activeElement === document.body) transferTrigger.current?.focus();
+    if (document.activeElement === document.body) optionsTrigger.current?.focus();
   }, [showImport]);
   useLayoutEffect(() => {
     if (pendingLaneFocus.current) {
@@ -627,6 +627,10 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
             onToggle: () => {
               focusSearchTitle.current = !search.open;
               updateSearch({ ...search, open: !search.open });
+            },
+            onClear: () => {
+              updateSearch({ ...search, filters: EMPTY_BOARD_FILTERS });
+              searchTrigger.current?.focus();
             } }}
           matchingCount={matchingCount}
           groupByLane={groupByLane} onToggleGrouping={() => setGroupByLane((grouped) => !grouped)}
@@ -637,7 +641,7 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
           }}
           linesEnabled={lines.enabled} onToggleLines={lines.toggle} legend={<RelationshipLegend />}
           onOpenTools={onOpenTools} createTrigger={createTrigger}
-          onCreate={() => { setShowImport(null); setShowCreate(true); }} transferTrigger={transferTrigger}
+          onCreate={() => { setShowImport(null); setShowCreate(true); }} optionsTrigger={optionsTrigger}
           onImport={(kind) => { setShowCreate(false); setShowImport(kind); }}
           onExport={() => void downloadExport()} exportBusy={exportBusy}
           archiveHref={archiveHref(project.slug)} onOpenArchive={onOpenArchive} />
@@ -660,7 +664,7 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
               onClear={() => updateSearch({ ...search, filters: EMPTY_BOARD_FILTERS })} />}
           </div>
           {showCreate && <CardCreator api={api} project={project.slug} lanes={lanes} initialLane={focusLane} onCreated={(card) => { onCardAdded(card); setShowCreate(false); onSelect(card); }} onCancel={() => { setShowCreate(false); createTrigger.current?.focus(); }} onError={onError} />}
-          {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onRefreshBoard(); if (shouldRestoreFocus) transferTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
+          {showImport === "markdown" && <MarkdownImporter key={`import:${project.slug}`} api={api} project={project.slug} onImported={(shouldRestoreFocus) => { onRefreshBoard(); if (shouldRestoreFocus) optionsTrigger.current?.focus(); }} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
           {showImport === "json" && <StructuredImporter key={`json-import:${project.slug}`} api={api} project={project.slug} onImported={onRefreshBoard} onCancel={() => { restoreImportFocus.current = true; setShowImport(null); }} />}
         </div>
         <BoardGrid key={project.slug} projectSlug={project.slug} projectName={project.name} cards={board.cards} matchingCards={matchingCards} lanes={lanes}

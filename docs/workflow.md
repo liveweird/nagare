@@ -54,11 +54,11 @@ Lane order is saved per project. A merge moves all active cards from one lane to
 
 ## Browse the project
 
-Open **Search** on the board to filter active cards by title, description, status, lane, tags, flags, and time since the last change. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** restores the whole board or the current lane.
+Open **Search** on the board to filter active cards by title. Open **More filters** for description, status, lane, tags, flags, and time since the last change. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** is available beside the match count and inside Search.
 
 The app-wide **Requires attention** flag matches an open blocking attention request. **Focus** matches a card marked by the owner. A card can have both flags.
 
-**Project tools** opens the overview, changes, lane controls, and column colors. The search API and MCP tool still provide paginated literal text search for programmatic callers.
+**More → Project tools** opens the overview, changes, lane controls, and column colors. The search API and MCP tool provide paginated literal text search for programmatic callers.
 
 Changes lists recorded card and lane activity. The owner can open archived cards from the feed. Agents see a brief record when a card leaves the active board. To poll through MCP, use the saved event ID as `after` and follow `nextBefore` for the older pages. Save the first page’s `latestEventId` after reading all pages in that poll.
 

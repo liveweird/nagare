@@ -864,6 +864,7 @@ describe("Nagare board handoff", () => {
       body: JSON.stringify({ expectedVersion: 7 }),
     }));
 
+    await user.click(screen.getByText("More", { exact: true }));
     await user.click(screen.getByRole("link", { name: "Archive" }));
     expect(await screen.findByRole("heading", { name: "Archived cards" })).toBeInTheDocument();
     await user.click(await screen.findByRole("link", { name: "Open archived Published release notes" }));
@@ -920,8 +921,8 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    const importExport = await screen.findByText("Import / export", { exact: true });
-    await user.click(importExport);
+    const options = await screen.findByText("More", { exact: true });
+    await user.click(options);
     await user.click(screen.getByRole("button", { name: "Import Markdown" }));
     const source = screen.getByLabelText("Markdown backlog", { exact: true });
     fireEvent.change(source, { target: { value: oldSource } });
@@ -944,7 +945,7 @@ describe("Nagare board handoff", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Gateway timed out");
     await user.click(screen.getByRole("button", { name: "Import 1 card" }));
     expect(await within(screen.getByRole("region", { name: "Import Markdown" })).findByRole("status")).toHaveTextContent("Imported 1 card.");
-    expect(importExport).toHaveFocus();
+    expect(options).toHaveFocus();
     expect(await screen.findByRole("link", { name: "Open <b>New task</b>" })).toBeInTheDocument();
     expect(randomUUID).toHaveBeenCalledTimes(1);
     const commits = fetch.mock.calls.filter(([input]) => String(input).endsWith("/imports/markdown"));
@@ -971,7 +972,7 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    await user.click(await screen.findByText("Import / export", { exact: true }));
+    await user.click(await screen.findByText("More", { exact: true }));
     await user.click(screen.getByRole("button", { name: "Import Markdown" }));
     await user.upload(screen.getByLabelText("Or choose a Markdown file (.md or .txt)"), new File(["- [ ] From file"], "backlog.md", { type: "text/markdown" }));
     expect(await screen.findByLabelText("Markdown backlog", { exact: true })).toHaveValue("- [ ] From file");
