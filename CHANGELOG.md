@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.16.1 (2027-01-01)
+
+### Fixed
+
+- A board shows loading and retry states while waiting for its first snapshot. Failed refreshes keep the last loaded cards visible.
+- Narrow boards open to a populated status when Ready is empty. Lane counts reflect the selected status, and focused lane links stay visible beneath the sticky header.
+- The mobile navigation drawer keeps focus within the navigation, closes on Escape or a backdrop click, and returns focus to its trigger.
+- The backend status indicator reflects PostgreSQL readiness and recovers after the database restarts.
+
+### Checks
+
+- GitHub requires the Quality gate before merging to `master`. The isolated stack ignores inherited credentials and checks launcher tests, browser behavior, and database outage recovery.
+
+### Upgrading from 0.16.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in again. This release adds no database migration.
+
 ## 0.16.0 (2026-12-31)
 
 ### Added
