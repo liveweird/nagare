@@ -66,3 +66,12 @@ compose stop db
 compose run --no-deps --rm check node readiness.mjs unavailable
 compose start --wait --wait-timeout 30 db
 compose run --no-deps --rm check node readiness.mjs ready
+
+# Test upgrades separately from the fresh database and same-version restart.
+compose exec -T db createdb -U nagare nagare_upgrade
+compose exec -T db psql -X -v ON_ERROR_STOP=1 -U nagare -d nagare_upgrade < tests/fixtures/upgrade-v11.sql
+compose -f compose.upgrade.yaml up --no-deps --force-recreate --wait --wait-timeout 90 api gateway || {
+    compose -f compose.upgrade.yaml logs --tail=80 api gateway
+    exit 1
+}
+compose -f compose.upgrade.yaml run --no-deps --rm check node upgrade.mjs
