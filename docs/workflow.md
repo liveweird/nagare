@@ -88,7 +88,7 @@ Use **Archive card** when you decide to abandon a card in Feedback. Resolve any 
 
 ## External IDs
 
-Provide an optional `externalId` when creating or importing a card, such as `github:example/repo#42`. It is case-sensitive, unique across active and archived cards in that project, and retains its exact value for the card’s lifetime. Find an active card by its exact external ID in Project tools. Use `get_card_by_external_id` over MCP to find an active or archived card.
+Provide an optional `externalId` when creating or importing a card, such as `github:example/repo#42`. It is case-sensitive, unique across active and archived cards in that project, and retains its exact value for the card’s lifetime. To find a card by its exact external ID over HTTP, send `GET /api/v1/projects/{project}/cards/by-external-id?externalId={externalId}`. The response can be an active or archived card. MCP callers can use `get_card_by_external_id` with the `project` and `externalId` fields to find either an active or archived card.
 
 ## Project export and structured import
 
