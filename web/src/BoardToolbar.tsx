@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode, type RefCallback, type RefObject } from "react";
-import { ArchiveIcon, ChevronIcon, ExportIcon, ImportIcon, LinksIcon, PlusIcon, SearchIcon, SettingsIcon } from "./icons";
+import { ArchiveIcon, ChevronIcon, ExportIcon, ImportIcon, LanesIcon, LinksIcon, PlusIcon, SearchIcon, SettingsIcon } from "./icons";
 import { followWorkspaceLink } from "./routes";
 
 interface BoardToolbarProps {
@@ -89,7 +89,7 @@ export function BoardToolbar({ projectName, cardCount, laneCount, search, matchi
             More <span className="options-chevron"><ChevronIcon /></span>
           </summary>
           <div className="board-option-actions">
-            {!focusedLane && onToggleGrouping && <button type="button" aria-pressed={groupByLane} onClick={onToggleGrouping}>Group by lane</button>}
+            {!focusedLane && onToggleGrouping && <button type="button" className="action-with-icon" aria-pressed={groupByLane} onClick={onToggleGrouping}><LanesIcon /> Group by lane</button>}
             <button type="button" className="action-with-icon" aria-pressed={linesEnabled} onClick={onToggleLines}><LinksIcon /> Relationship lines</button>
             <button type="button" className="action-with-icon" onClick={() => {
               const trigger = optionsTrigger.current;

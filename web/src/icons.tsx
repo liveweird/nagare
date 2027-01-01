@@ -5,6 +5,7 @@ function Icon({ children }: { children: ReactNode }) {
 }
 
 export const BoardIcon = () => <Icon><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></Icon>;
+export const LanesIcon = () => <Icon><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9.5h18M3 14.5h18" /></Icon>;
 export const AttentionIcon = () => <Icon><path d="M12 3 2.8 19h18.4L12 3Z" /><path d="M12 9v4m0 3h.01" /></Icon>;
 export const QuestionIcon = () => <Icon><path d="M20 11a8 8 0 0 1-8 8 8 8 0 0 1-3-.6L5 20l1.2-3.7A8 8 0 1 1 20 11Z" /><path d="M10 9.3a2 2 0 0 1 4 .3c0 1.4-2 1.4-2 3m0 2.4h.01" /></Icon>;
 export const ChevronIcon = () => <Icon><path d="m9 18 6-6-6-6" /></Icon>;

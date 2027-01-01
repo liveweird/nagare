@@ -24,7 +24,7 @@ Owners and agents can edit a card’s title, lane, description, and tags in an a
 
 The owner can toggle **Focus** from card details. The star on the board marks favourites without changing rank or status. Focus is included in project exports and can be set when the owner imports structured cards.
 
-**Status history** shows each recorded workflow visit in chronological order. Each bar shares the same time axis, with its duration next to the status. Returning to a status adds another row. The current row updates while the card is open.
+**Status history** shows each recorded workflow visit in chronological order. Each bar shares the same time axis and uses the configured column color for that status. The duration appears next to the status. Returning to a status adds another row. The current row updates while the card is open.
 
 ## Relationships and checklists
 
@@ -56,7 +56,7 @@ Lane order is saved per project. A merge moves all active cards from one lane to
 
 ## Browse the project
 
-Open **Search** on the board to filter active cards by title. Open **More filters** for description, status, lane, tags, flags, and time since the last change. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** is available beside the match count and inside Search.
+Open **Search** on the board to filter active cards by title or card ID. **Card ID** matches the exact number shown on the card, with or without the leading `#`. Open **More filters** for description, status, lane, tags, flags, and change history. For updates within a time window, use **Changed in the last**. For cards whose last update is older than that window, use **Not changed in the last**. Both accept minutes, hours, or days. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** is available beside the match count and inside Search.
 
 The app-wide **Requires attention** flag matches an open blocking attention request. **Focus** matches a card marked by the owner. A card can have both flags.
 

@@ -75,21 +75,6 @@
   --default-column-accent: #6c64a4;
 }
 
-[data-column-color="neutral"] { --column-accent: var(--muted); }
-[data-column-color="teal"] { --column-accent: #21756c; }
-[data-column-color="blue"] { --column-accent: #3367ad; }
-[data-column-color="green"] { --column-accent: #447446; }
-[data-column-color="amber"] { --column-accent: #91641c; }
-[data-column-color="violet"] { --column-accent: #7556a7; }
-[data-column-color="rose"] { --column-accent: #a64e70; }
-
-:root[data-appearance="dark"] [data-column-color="teal"] { --column-accent: #63bcae; }
-:root[data-appearance="dark"] [data-column-color="blue"] { --column-accent: #7eabea; }
-:root[data-appearance="dark"] [data-column-color="green"] { --column-accent: #8ebc81; }
-:root[data-appearance="dark"] [data-column-color="amber"] { --column-accent: #e2af62; }
-:root[data-appearance="dark"] [data-column-color="violet"] { --column-accent: #b6a0e3; }
-:root[data-appearance="dark"] [data-column-color="rose"] { --column-accent: #e097b3; }
-
 .column-color-fields {
   display: grid;
   gap: 8px;

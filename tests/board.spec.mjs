@@ -876,12 +876,31 @@ test("card details show repeated status visits and update after an external move
     await expect(rows.locator("strong")).toHaveText(["Ready", "In progress", "On hold"]);
     await expect(rows.last()).toContainText("Ongoing");
 
+    await openBoardOptions(page);
+    await page.getByRole("button", { name: "Project tools", exact: true }).click();
+    const tools = page.getByRole("dialog", { name: "Status history check tools" });
+    await tools.getByRole("button", { name: "Column colors", exact: true }).click();
+    await tools.getByRole("combobox", { name: "Ready", exact: true }).selectOption("amber");
+    await tools.getByRole("combobox", { name: "In progress", exact: true }).selectOption("blue");
+    await tools.getByRole("button", { name: "Close project tools" }).click();
+    const bars = history.locator(".status-history-bar");
+    const readyColumn = page.locator(".swimlane-status.status-ready[data-column-color='amber']");
+    const progressColumn = page.locator(".swimlane-status.status-in_progress[data-column-color='blue']");
+    const columnAccent = (column) => column.evaluate((element) => getComputedStyle(element).borderTopColor);
+    for (const mode of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: mode });
+        await expect(page.locator("html")).toHaveAttribute("data-appearance", mode);
+        await expect(bars.nth(0)).toHaveCSS("background-color", await columnAccent(readyColumn));
+        await expect(bars.nth(1)).toHaveCSS("background-color", await columnAccent(progressColumn));
+    }
+
     const heading = details.getByRole("heading", { name: title, exact: true });
     await heading.focus();
     await move("in_progress");
     await expect(rows.locator("strong")).toHaveText(["Ready", "In progress", "On hold", "In progress"]);
     await expect(rows.filter({ hasText: "Ongoing" })).toHaveCount(1);
     await expect(rows.last()).toContainText("Ongoing");
+    await expect(bars.last()).toHaveCSS("background-color", await columnAccent(progressColumn));
     await expect(heading).toBeFocused();
 });
 
@@ -1634,7 +1653,7 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
 });
 
-test("board search combines task fields, multiple selections, flags, and relative time", async ({ page, request }) => {
+test("board search combines card ID, text, multiple selections, flags, and relative time", async ({ page, request }) => {
     const board = { slug: "browser-board-search", name: "Board search check" };
     const projectUrl = `${origin}/api/v1/projects/${board.slug}`;
     const created = await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board });
@@ -1688,12 +1707,24 @@ test("board search combines task fields, multiple selections, flags, and relativ
     const toggle = page.getByRole("button", { name: "Search", exact: true });
     await toggle.click();
     const panel = page.getByRole("search", { name: "Board search filters" });
+    const idFilter = panel.getByRole("searchbox", { name: "Card ID", exact: true });
+    const titleFilter = panel.getByRole("searchbox", { name: "Title", exact: true });
+    const clearFilters = panel.getByRole("button", { name: "Clear filters", exact: true });
+    await idFilter.fill(`#${first}`);
+    await expect(handbook).toBeVisible();
+    await expect(guide).toHaveCount(0);
+    await titleFilter.fill("guide");
+    await expect(page.getByRole("status").filter({ hasText: "No matching cards" })).toBeVisible();
+    await clearFilters.click();
+    await expect(idFilter).toHaveValue("");
+    await expect(guide).toBeVisible();
+
     const choices = async (label) => {
         const summary = panel.locator("summary").filter({ hasText: label });
         await summary.click();
         return panel.getByRole("group", { name: label, exact: true });
     };
-    await panel.getByRole("searchbox", { name: "Title", exact: true }).fill("release");
+    await titleFilter.fill("release");
     await panel.getByText("More filters", { exact: true }).click();
     await panel.getByRole("searchbox", { name: "Description", exact: true }).fill("CUSTOMER rollout");
     await expect(cardLink("Release checklist")).toHaveCount(0);
@@ -1739,13 +1770,24 @@ test("board search combines task fields, multiple selections, flags, and relativ
     await expect(handbook).toBeVisible();
 
     await page.clock.setFixedTime(new Date(Date.now() + 2 * 60 * 60 * 1_000));
+    const noMatches = page.getByRole("status").filter({ hasText: "No matching cards" });
+    const inactivity = panel.getByRole("spinbutton", { name: "Not changed in the last", exact: true });
+    const inactivityUnit = panel.getByRole("combobox", { name: "Time unit for inactivity", exact: true });
+    await inactivityUnit.selectOption("hours");
+    await inactivity.fill("3");
+    await expect(noMatches).toBeVisible();
+    await inactivity.fill("1");
+    await expect(handbook).toBeVisible();
     const amount = panel.getByRole("spinbutton", { name: "Changed in the last", exact: true });
     await amount.fill("1");
-    await expect(page.getByRole("status").filter({ hasText: "No matching cards" })).toBeVisible();
-    const unit = panel.getByRole("combobox", { name: "Time unit", exact: true });
+    await expect(noMatches).toBeVisible();
+    const unit = panel.getByRole("combobox", { name: "Time unit for recent changes", exact: true });
     await unit.selectOption("hours");
     await amount.fill("3");
     await expect(handbook).toBeVisible();
+    await inactivity.fill("3");
+    await expect(noMatches).toBeVisible();
+    await inactivity.fill("1");
     await unit.selectOption("days");
     await amount.fill("1");
     await expect(handbook).toBeVisible();
@@ -1769,7 +1811,7 @@ test("board search combines task fields, multiple selections, flags, and relativ
     await details.getByRole("button", { name: "Close card details", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "No matching cards" })).toBeVisible();
     await toggle.click();
-    await panel.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await clearFilters.click();
     await expect(handbook).toBeVisible();
     await expect(cardLink("Release checklist")).toBeVisible();
     await expect(tile.getByText("Focus", { exact: true })).toHaveCount(0);
@@ -1779,7 +1821,14 @@ test("board search combines task fields, multiple selections, flags, and relativ
     await expect(toggle).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("button", { name: "Add card", exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("button", { name: "Project tools", exact: true })).toHaveCount(0);
-    const titleFilter = panel.getByRole("searchbox", { name: "Title", exact: true });
+    await expect(idFilter).toBeInViewport({ ratio: 1 });
+    await expect(clearFilters).toBeInViewport({ ratio: 1 });
+    await page.locator("html").evaluate((root) => { root.style.fontSize = "200%"; });
+    for (const field of [titleFilter, idFilter]) {
+        await expect(field).toBeInViewport({ ratio: 1 });
+        expect((await field.boundingBox()).width).toBeGreaterThan(80);
+    }
+    await page.locator("html").evaluate((root) => { root.style.removeProperty("font-size"); });
     await titleFilter.fill("handbook");
     await expect(handbook).toBeInViewport({ ratio: 1 });
     await panel.getByText("More filters", { exact: true }).click();

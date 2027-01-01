@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { STATUSES, type Status } from "./types";
+import "./column-colors.css";
 
 export const COLUMN_COLORS = {
   neutral: "Neutral",
