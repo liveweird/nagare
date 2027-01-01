@@ -1,0 +1,27 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "nagare-managed-agent-token"
+description = "Nagare managed agent token"
+regex = '''\bnagare_agent_[0-9a-f]{64}\b'''
+keywords = ["nagare_agent_"]
+
+[[rules.allowlists]]
+description = "Repeated-hex token used only by the credential format test"
+condition = "AND"
+paths = ['''^server/apps/nagare-api/model_tests\.blood$''']
+regexes = ['''^nagare_agent_(?:0123456789abcdef){4}$''']
+
+[[rules]]
+id = "nagare-local-credential"
+description = "Nagare local environment credential"
+regex = '''(?i)\b(?:NAGARE_OWNER_TOKEN|NAGARE_AGENT_TOKEN|NAGARE_PG_PASSWORD)\b["']?\s*[:=]\s*["']?([0-9a-f]{64})\b'''
+secretGroup = 1
+
+[[allowlists]]
+description = "Recorded project_agent_tokens schema migration checksum"
+condition = "AND"
+paths = ['''^tests/fixtures/upgrade-v11\.sql$''']
+regexTarget = "line"
+regexes = ['''^\s*\(6, 'project_agent_tokens', '8d80e0f1c171739771b83ed05df611aef56c2942ed1d247d8a7e2f2e2b904cb9'\),\s*$''']
