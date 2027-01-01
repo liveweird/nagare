@@ -15,7 +15,7 @@ function scalarType(schema) {
 }
 
 function recordType(fields, required = []) {
-    const members = Object.entries(fields).map(([name, schema]) =>
+    const members = Object.entries(fields).sort(([left], [right]) => left.localeCompare(right)).map(([name, schema]) =>
         `${JSON.stringify(name)}${required.includes(name) ? "" : "?"}: ${scalarType(schema)};`);
     return `{ ${members.join(" ")} }`;
 }
@@ -24,17 +24,26 @@ export async function checkWebContract(contract) {
     const endpoint = Object.entries(contract.paths).find(([, path]) => path.post?.operationId === "redeemBrowserTicket");
     assert.ok(endpoint, "The contract must describe browser ticket redemption");
     const [url, session] = endpoint;
-    const headers = session.parameters.filter(parameter => parameter.in === "header");
-    const proofHeaders = recordType(
-        Object.fromEntries(headers.map(({ name, schema }) => [name, schema])),
-        headers.filter(parameter => parameter.required).map(({ name }) => name),
-    );
+    const operations = [session.get, session.post, session.delete];
+    const [proofHeaders, ...otherHeaders] = operations.map(operation => {
+        const headers = new Map(
+            [...(session.parameters ?? []), ...(operation.parameters ?? [])]
+                .filter(parameter => parameter.in === "header")
+                .map(parameter => [parameter.name, parameter]),
+        );
+        return recordType(
+            Object.fromEntries(Array.from(headers, ([name, { schema }]) => [name, schema])),
+            Array.from(headers.values()).filter(parameter => parameter.required).map(({ name }) => name),
+        );
+    });
+    for (const headers of otherHeaders) assert.equal(headers, proofHeaders, "Browser session operations must share the same header types");
     const ticketBody = session.post.requestBody.content["application/json"].schema;
     const ticket = recordType(ticketBody.properties, ticketBody.required);
-    const successCodes = [session.get, session.post, session.delete].map(operation =>
-        Object.keys(operation.responses).filter(code => /^2[0-9]{2}$/.test(code)));
-    const sessionSuccess = successCodes[0].filter(code => successCodes.every(codes => codes.includes(code))).join(" | ");
-    assert.ok(sessionSuccess, "Browser session operations must share a success status");
+    const [successCodes, ...otherSuccessCodes] = operations.map(operation =>
+        Object.keys(operation.responses).filter(code => /^2(?:[0-9]{2}|XX)$/.test(code)).sort());
+    assert.ok(successCodes.length > 0, "Browser session operations must declare a success status");
+    for (const codes of otherSuccessCodes) assert.deepEqual(codes, successCodes, "Browser session operations must share the same success statuses");
+    const sessionSuccess = successCodes.map(code => code === "2XX" ? "number" : code).join(" | ");
 
     const source = `
 import type { BrowserSessionWire, NagareApi, connectBrowserSession, disconnectBrowserSession } from "/app/web-client/api";
@@ -48,7 +57,7 @@ type Expected = {
 };
 type Proof = Expected["proofHeaders"][keyof Expected["proofHeaders"]];
 type Assert<T extends true> = T;
-type Equal<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type BrowserSessionMatches = Assert<Equal<BrowserSessionWire, Expected>>;
 type RedeemArgumentsMatch = Assert<Equal<Parameters<typeof connectBrowserSession>, [Proof, Expected["ticketBody"]["ticket"]?]>>;
 type RevokeArgumentMatches = Assert<Equal<Parameters<typeof disconnectBrowserSession>, [Proof]>>;
