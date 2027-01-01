@@ -2,6 +2,7 @@ export const STATUSES = ["new", "accepted", "ready", "in_progress", "on_hold", "
 
 export type Status = (typeof STATUSES)[number];
 export type Actor = "owner" | "agent";
+export type CardId = string;
 
 export interface Project {
   slug: string;
@@ -23,7 +24,7 @@ export interface Attention {
 }
 
 export interface CardReference {
-  id: string;
+  id: CardId;
   title: string;
   status: Status;
   archived: boolean;
@@ -61,7 +62,7 @@ export interface ClientTokenUsage extends TokenUsage {
 }
 
 export interface Card {
-  id: string;
+  id: CardId;
   externalId?: string | null;
   title: string;
   lane: string;
@@ -153,7 +154,7 @@ export interface ProjectOverview {
 }
 
 export interface CardSearchResult {
-  id: string;
+  id: CardId;
   title: string;
   lane: string;
   status: Status;
@@ -172,7 +173,7 @@ export interface CardsPage {
 
 export interface ActivityEvent {
   id: string;
-  cardId: string | null;
+  cardId: CardId | null;
   title: string | null;
   kind: string;
   actor: Actor;

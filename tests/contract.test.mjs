@@ -4,6 +4,7 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { connectMcp, eventRequest } from "./mcp-client.mjs";
+import { checkWebContract } from "./web-contract.mjs";
 
 const origin = "http://127.0.0.1:8080";
 const owner = process.env.NAGARE_OWNER_TOKEN;
@@ -28,6 +29,10 @@ validator.addFormat("int64", {
         const number = BigInt(value);
         return number >= -9_223_372_036_854_775_808n && number <= 9_223_372_036_854_775_807n;
     },
+});
+
+test("browser card ID and session wire types match OpenAPI", async () => {
+    await checkWebContract(contract);
 });
 
 async function call(method, route, { token, status = 200, params = {}, query = {}, body } = {}) {

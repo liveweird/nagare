@@ -83,6 +83,8 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 WORKDIR /app/tests
 COPY tests/package*.json ./
 RUN npm ci
+COPY --from=web-deps /src/web/node_modules/typescript/ ./node_modules/typescript/
+COPY web/src/api.ts web/src/types.ts /app/web-client/
 COPY tests/ ./
 COPY openapi/ /app/openapi/
 USER pwuser
