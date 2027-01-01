@@ -178,9 +178,8 @@ export function CardDetails({ api, project, card, board, archived = false, suspe
   };
   const reloadDetails = () => {
     void run(async () => {
-      const refreshed = await api.board(project);
-      const latest = refreshed.cards.find((candidate) => candidate.id === card.id);
-      if (!latest) throw new Error("This card is no longer available.");
+      const latest = await api.getCard(project, card.id);
+      if (latest.archivedAt) throw new Error("This card is no longer available.");
       return latest;
     }).then((latest) => {
       if (!latest) return;

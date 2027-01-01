@@ -133,7 +133,9 @@ HTTP clients can read the same underlying records in project order at `GET /api/
 
 The browser opens one authenticated Server-Sent Events stream through the gateway. The gateway checks project access with the Blood service and sends change notifications after Blood confirms a write. Browser and agent writes use the existing HTTP and MCP interfaces. The browser fetches current data from the JSON API when a notification arrives.
 
-The browser reloads accessible boards on reconnect and when the page becomes visible. While the tab is visible, it also reconciles every 30 seconds to recover changes whose notifications were missed. Board snapshots reconcile by card ID and version. A fresh snapshot can change a sibling card's rank without incrementing its version. The board keeps its selection, collapsed lanes, and scroll container during updates.
+On connect, reconnect, visibility changes, and every 30 seconds in a visible tab, Nagare refreshes the project list, full snapshots for the open board or archive, and attention counts for background projects. **Needs you** loads all accessible boards to show the actual questions and blockers. Live notifications update the affected project. The browser combines nearby refreshes, allows one request per snapshot at a time, and follows a request with another read when a later notification arrives during it.
+
+Board snapshots reconcile by card ID and version. A fresh snapshot can change a sibling card's rank without incrementing its version. The board keeps its selection, collapsed lanes, and scroll container during updates.
 
 ## Local rollout checks
 

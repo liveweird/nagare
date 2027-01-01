@@ -142,6 +142,7 @@ describe("Nagare board handoff", () => {
   });
 
   it("prepares a Feedback to Ready drop and sends the note only when confirmed", async () => {
+    window.history.replaceState(null, "", "/boards/aleph");
     let card: Card = { ...readyCard, status: "feedback", attention: null };
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
@@ -160,9 +161,11 @@ describe("Nagare board handoff", () => {
 
     await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
     await user.click(screen.getByRole("button", { name: "Open Nagare" }));
-    const source = (await screen.findByRole("link", { name: `Open ${card.title}` })).closest("[data-board-card]")!;
-    const target = screen.getByRole("heading", { name: "Ready" }).closest("header")!;
+    await screen.findByRole("link", { name: `Open ${card.title}` });
     function dropOnReady() {
+      const board = within(screen.getByRole("region", { name: "Aleph Kanban board" }));
+      const source = board.getByRole("link", { name: `Open ${card.title}` }).closest("[data-board-card]")!;
+      const target = board.getByRole("heading", { name: "Ready" }).closest("header")!;
       const dataTransfer = new DataTransfer();
       fireEvent.dragStart(source, { dataTransfer });
       fireEvent.dragOver(target, { dataTransfer });
@@ -279,6 +282,48 @@ describe("Nagare board handoff", () => {
     await user.click(within(details).getByRole("button", { name: "Close card details" }));
     expect(window.location.pathname).toBe("/boards/beta/archive");
     expect(screen.getByRole("heading", { name: "Archived cards" })).toBeInTheDocument();
+  });
+
+  it("keeps a saved archived card open when an older archive request finishes", async () => {
+    const archived = { ...readyCard, archivedAt: "2026-12-28T08:00:00Z", version: readyCard.version + 1 };
+    const taskPath = `/boards/aleph/cards/${archived.id}`;
+    window.history.replaceState(null, "", "/boards/aleph/archive");
+    let finishOlderArchive: (() => void) | undefined;
+    let archiveReads = 0;
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }, { slug: "beta", name: "Beta" }] });
+      if (path === `/api/v1/projects/aleph/cards/${archived.id}`) return json(archived);
+      if (path === "/api/v1/projects/aleph/archive") {
+        archiveReads++;
+        if (archiveReads === 1) return new Promise<Response>((resolve) => {
+          finishOlderArchive = () => resolve(json({ cards: [] }));
+        });
+        return json({ cards: [archived] });
+      }
+      if (path.endsWith("/board")) return json({ cards: [] });
+      if (path.endsWith("/comments")) return json({ comments: [], nextBefore: null });
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await waitFor(() => expect(finishOlderArchive).toBeDefined());
+
+    try {
+      await user.click(screen.getByRole("link", { name: "Beta" }));
+      await screen.findByRole("heading", { name: "Beta" });
+      window.history.pushState(null, "", taskPath);
+      fireEvent(window, new PopStateEvent("popstate"));
+      await screen.findByRole("complementary", { name: `Card details: ${archived.title}` });
+    } finally { finishOlderArchive?.(); }
+
+    await waitFor(() => expect(archiveReads).toBe(2));
+    expect(screen.getByRole("complementary", { name: `Card details: ${archived.title}` })).toBeInTheDocument();
+    expect(window.location.pathname).toBe(taskPath);
   });
 
   it("redeems a local sign-in link once, restores the session, and confirms sign-out with the gateway", async () => {
@@ -405,7 +450,7 @@ describe("Nagare board handoff", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("refreshes a background board when its live event arrives", async () => {
+  it("updates a background attention count and loads its cards when Needs you opens", async () => {
     const encoder = new TextEncoder();
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
     let betaChanged = false;
@@ -420,6 +465,7 @@ describe("Nagare board handoff", () => {
       if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }, { slug: "beta", name: "Beta" }] });
       if (path === "/api/v1/projects/aleph/board") return json({ cards: [] });
       if (path === "/api/v1/projects/beta/board") return json({ cards: betaChanged ? [betaCard] : [] });
+      if (path === "/api/v1/projects/beta/overview") return json({ attentionCount: betaChanged ? 1 : 0 });
       if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), {
         status: 200,
         headers: { "Content-Type": "text/event-stream" },
@@ -435,16 +481,71 @@ describe("Nagare board handoff", () => {
     await screen.findByRole("heading", { name: "Aleph" });
     await waitFor(() => expect(stream).toBeDefined());
     stream?.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/beta/board", expect.anything()));
-    await new Promise((resolve) => window.setTimeout(resolve, 20));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects/beta/overview", expect.objectContaining({ priority: "low" })));
     expect(fetch.mock.calls.filter(([input]) => String(input) === "/api/v1/events")).toHaveLength(1);
 
     betaChanged = true;
     stream?.enqueue(encoder.encode("event: board\ndata: {\"project\":\"beta\"}\n\n"));
-    expect(await screen.findByRole("button", { name: "Needs you, 1 open requests" })).toBeInTheDocument();
+    const needs = await screen.findByRole("button", { name: "Needs you, 1 open requests" });
     expect(screen.getByRole("heading", { name: "Aleph" })).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalledWith("/api/v1/projects/beta/board", expect.anything());
+    await user.click(needs);
+    expect(await screen.findByText("Can this ship?")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects/beta/board", expect.anything());
     stream?.close();
     cleanup();
+  });
+
+  it("reads projects again when a create completes during an older project-list request", async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let finishOlderRead: (() => void) | undefined;
+    let holdNextRead = false;
+    const aleph = { slug: "aleph", name: "Aleph" };
+    const beta = { slug: "beta", name: "Beta" };
+    let projects = [aleph];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/projects" && init?.method === "POST") {
+        projects = [aleph, beta];
+        return json(beta, 201);
+      }
+      if (path === "/api/v1/projects") {
+        if (holdNextRead) {
+          holdNextRead = false;
+          const older = projects;
+          return new Promise<Response>((resolve) => { finishOlderRead = () => resolve(json({ projects: older })); });
+        }
+        return json({ projects });
+      }
+      if (path.endsWith("/board")) return json({ cards: [] });
+      if (path.endsWith("/overview")) return json({ attentionCount: 0 });
+      if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), {
+        status: 200, headers: { "Content-Type": "text/event-stream" },
+      });
+      return json({ detail: "Unexpected request" }, 500);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Owner token"), "owner-secret");
+    await user.click(screen.getByRole("button", { name: "Open Nagare" }));
+    await screen.findByRole("heading", { name: "Aleph" });
+    await waitFor(() => expect(stream).toBeDefined());
+    holdNextRead = true;
+    stream?.enqueue(new TextEncoder().encode("event: ready\ndata: {}\n\n"));
+    await waitFor(() => expect(finishOlderRead).toBeDefined());
+
+    try {
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      fireEvent.change(screen.getByLabelText("Name", { exact: true }), { target: { value: "Beta" } });
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/projects", expect.objectContaining({ method: "POST" })));
+    } finally { finishOlderRead?.(); }
+
+    expect(await screen.findByRole("heading", { name: "Beta" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/boards/beta");
+    stream?.close();
   });
 
   it("renders card descriptions as Markdown and opens the source for editing", async () => {
@@ -483,6 +584,7 @@ describe("Nagare board handoff", () => {
       const path = String(input);
       if (path === "/api/v1/projects") return json({ projects: [{ slug: "aleph", name: "Aleph" }] });
       if (path === "/api/v1/projects/aleph/board") return json({ cards: [currentCard] });
+      if (path === "/api/v1/projects/aleph/cards/card-1") return json(currentCard);
       if (path === "/api/v1/events") return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), {
         status: 200,
         headers: { "Content-Type": "text/event-stream" },

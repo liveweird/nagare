@@ -72,8 +72,8 @@ export class NagareApi {
     return response.json() as Promise<T>;
   }
 
-  async listProjects(): Promise<Project[]> {
-    return (await this.request<{ projects: Project[] }>("/api/v1/projects")).projects;
+  async listProjects(signal?: AbortSignal): Promise<Project[]> {
+    return (await this.request<{ projects: Project[] }>("/api/v1/projects", { signal })).projects;
   }
 
   async listenForEvents(signal: AbortSignal, receive: (event: BoardEvent) => void | Promise<void>): Promise<void> {
@@ -138,12 +138,12 @@ export class NagareApi {
     });
   }
 
-  board(project: string): Promise<Board> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/board`);
+  board(project: string, signal?: AbortSignal): Promise<Board> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/board`, { signal });
   }
 
-  archive(project: string): Promise<Board> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`);
+  archive(project: string, signal?: AbortSignal): Promise<Board> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`, { signal });
   }
 
   getCard(project: string, cardId: CardId, signal?: AbortSignal): Promise<Card> {
@@ -217,8 +217,8 @@ export class NagareApi {
     });
   }
 
-  overview(project: string): Promise<ProjectOverview> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/overview`);
+  overview(project: string, init?: Pick<RequestInit, "signal" | "priority">): Promise<ProjectOverview> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/overview`, init);
   }
 
   activity(project: string, filters: { after?: string; before?: string; limit?: number } = {}): Promise<ActivityPage> {

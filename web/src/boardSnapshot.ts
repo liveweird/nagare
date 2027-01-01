@@ -32,6 +32,10 @@ export function mergeExistingCard(board: Board, card: Card): Board {
   return board.cards.some((candidate) => candidate.id === card.id) ? mergeLocalCard(board, card) : board;
 }
 
+export function removeCardFromSnapshot(board: Board, card: Card): Board {
+  return { ...board, cards: board.cards.filter((candidate) => candidate.id !== card.id || candidate.version > card.version) };
+}
+
 export function reconcileBoard(current: Board, incoming: Board): Board {
   const localCards = new Map(current.cards.map((card) => [card.id, card]));
   const cards = new Map(incoming.cards.map((card) => {
