@@ -153,7 +153,8 @@ If your client lacks [MCP Events support](https://modelcontextprotocol.io/extens
 
 ## Development
 
-- `make check` runs the agent launcher, Blood, gateway, and UI checks inside containers. It exercises the API contract, MCP, browser workflows, persistence, database outage recovery, and a populated database upgrade in an isolated Compose project.
+- `make check-fast` runs the agent launcher, Blood, gateway, and UI static, type, and unit checks inside containers without starting Compose.
+- `make check` runs those same checks, then exercises the API contract, MCP, browser workflows, persistence, database outage recovery, and a populated database upgrade in an isolated Compose project.
 - `make logs` shows the local stack logs.
 - The [OpenAPI contract](openapi/nagare.yaml) describes the HTTP interface. See the [workflow notes](docs/workflow.md) for pilot boundaries and live updates.
 

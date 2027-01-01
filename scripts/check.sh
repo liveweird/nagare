@@ -1,6 +1,24 @@
 #!/bin/sh
 set -eu
 
+run_fast_checks() {
+    for target in launcher-check blood-check edge-check web-check; do
+        docker build --target "$target" .
+    done
+}
+
+case "$#:${1-}" in
+    0:) ;;
+    1:--fast)
+        run_fast_checks
+        exit 0
+        ;;
+    *)
+        printf 'Usage: %s [--fast]\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
 check_local_subnet=${NAGARE_CHECK_LOCAL_SUBNET-}
 check_private_subnet=${NAGARE_CHECK_PRIVATE_SUBNET-}
 use_network_override=false
@@ -14,9 +32,7 @@ if [ "${NAGARE_CHECK_LOCAL_SUBNET+x}" = x ] || [ "${NAGARE_CHECK_PRIVATE_SUBNET+
     export NAGARE_CHECK_LOCAL_SUBNET NAGARE_CHECK_PRIVATE_SUBNET
 fi
 
-for target in launcher-check blood-check edge-check web-check; do
-    docker build --target "$target" .
-done
+run_fast_checks
 
 env_file=$(mktemp)
 isolated_project="nagare-check-$$"
