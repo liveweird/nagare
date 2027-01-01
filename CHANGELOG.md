@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.17.0 (2027-01-01)
+
+### Board
+
+- **Search** and **Add card** stay easy to reach on narrow boards. **More filters** opens the advanced criteria. Clear active filters from the match summary after closing Search.
+- **More** groups board settings, project tools, archive, and import and export. The pile **Collapse** button uses smaller type and keeps its keyboard and touch target.
+- The visible board still receives full snapshots. Background projects use smaller attention summaries, and changes from a local edit and its live notification share a read when possible. Move and reorder share rank placement.
+
+### Agent activity and gateway
+
+- Match the managed credential ID in **More → Project tools → Changes** with **Owner → Agent tokens**. Revoked credentials retain their attribution. Older events retain the actor role.
+- Gateway requests have a 15-second upstream deadline and cancel on disconnect. Board and MCP event streams share an eight-stream limit per credential.
+
+### Checks and recovery
+
+- HTTP and MCP behavior is checked against OpenAPI. `make check-fast` runs the containerized compiler, unit, and build checks. The full gate also upgrades a populated database.
+- Pull requests run redacted secret scans. Scheduled checks audit runtime packages and images. Compiler archives are verified against committed digests.
+- The [database recovery guide](docs/recovery.md) covers backups, rehearsal restores, and rollback.
+
+### Upgrading from 0.16.1
+
+Take a verified database backup, then run `make up` and `make open`. Nagare applies the attribution migration on startup.
+
 ## 0.16.1 (2027-01-01)
 
 ### Fixed

@@ -800,6 +800,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.17.0</span><h2>Compact board search and agent attribution</h2><p>Search keeps matches in view on narrow boards. More groups board actions, and the Changes panel identifies the managed agent credential behind new activity.</p></article>
       <article><span>0.16.1</span><h2>Board reliability and keyboard navigation</h2><p>Boards show loading and retry states. Narrow boards open on a populated status, mobile navigation keeps keyboard focus, and the status light reflects database readiness.</p></article>
       <article><span>0.16.0</span><h2>Compact task actions and token breakdowns</h2><p>Use the header icons to move, merge, split, or archive cards. Recorded tokens shows separate input and output totals grouped by model or agent client.</p></article>
       <article><span>0.15.0</span><h2>Search by several tags</h2><p>Open Search and select tags on the board. A task matches when it has every selected tag.</p></article>
