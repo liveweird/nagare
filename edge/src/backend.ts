@@ -22,6 +22,7 @@ import type { BoardInvalidation } from "./events.js";
 
 const forwardedResponseHeaders = ["cache-control", "content-type", "etag", "location", "www-authenticate", "x-request-id"];
 const runReplayHeader = "x-nagare-run-replay";
+export const UPSTREAM_TIMEOUT_MS = 15_000;
 
 export interface SessionResponse {
   actor: "owner" | "agent";
@@ -48,6 +49,8 @@ export class BackendClient {
     authorization: string,
     fetchImpl: typeof fetch = fetch,
     publish: (invalidation: BoardInvalidation) => void = () => {},
+    private readonly requestSignal?: AbortSignal,
+    private readonly timeoutMs: number = UPSTREAM_TIMEOUT_MS,
   ) {
     this.#authorization = authorization;
     this.#fetch = fetchImpl;
@@ -294,6 +297,7 @@ export class BackendClient {
       headers,
       ...(request.body === undefined ? {} : { body: request.body }),
       redirect: "manual",
+      ...(request.signal === undefined ? {} : { signal: request.signal }),
     });
     if (upstream.ok && request.method.toUpperCase() === "POST" && !upstream.headers.has(runReplayHeader)) {
       this.#publishMutation(url.pathname, upstream.status);
@@ -309,19 +313,32 @@ export class BackendClient {
   async #json<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers = new Headers({ accept: "application/json", authorization: this.#authorization });
     if (body !== undefined) headers.set("content-type", "application/json");
-    const response = await this.#fetch(new URL(path, this.#origin), {
-      method,
-      headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      redirect: "manual",
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (response.ok && method === "POST" && !response.headers.has(runReplayHeader)) {
-      this.#publishMutation(new URL(path, this.#origin).pathname, response.status);
+    const deadline = AbortSignal.timeout(this.timeoutMs);
+    const signals = [deadline];
+    if (signal) signals.push(signal);
+    if (this.requestSignal) signals.push(this.requestSignal);
+    try {
+      const url = new URL(path, this.#origin);
+      const response = await this.#fetch(url, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        redirect: "manual",
+        signal: AbortSignal.any(signals),
+      });
+      if (response.ok && method === "POST" && !response.headers.has(runReplayHeader)) {
+        this.#publishMutation(url.pathname, response.status);
+      }
+      const parsed: unknown = await readBody(response);
+      if (!response.ok) throw new BackendError(response.status, parsed);
+      return parsed as T;
+    } catch (error) {
+      if (error instanceof BackendError) throw error;
+      if (deadline.aborted) {
+        throw new BackendError(504, { detail: "The Nagare API did not respond in time" });
+      }
+      throw new Error("The Nagare API could not be reached", { cause: error });
     }
-    const parsed: unknown = await readBody(response);
-    if (!response.ok) throw new BackendError(response.status, parsed);
-    return parsed as T;
   }
 
   #publishMutation(path: string, status: number): void {
@@ -394,6 +411,7 @@ interface RelayRequest {
   accept?: string;
   contentType?: string;
   body?: string;
+  signal?: AbortSignal;
 }
 
 function isHttpOrigin(url: URL): boolean {

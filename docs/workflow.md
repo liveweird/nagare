@@ -127,6 +127,8 @@ With a project token, use `events/list` to discover topics, then `events/stream`
 
 Omitting the cursor starts at the current end of the project log. To include existing work, establish the cursor first and read the current board. Save the returned cursor after processing each batch, including empty filtered pages. Drain `hasMore` before waiting. For push, `notifications/events/active` confirms the stream is running and provides the initial cursor. Save subsequent cursors from event and heartbeat notifications as you consume them. Resume with the same project, topic and filters, and deduplicate by event ID on retries. Access is checked on each read, including while a push subscription is idle.
 
+The gateway allows eight concurrent event streams per credential across board events and MCP push. An idle MCP push stream checks the project log once per second. Close streams you no longer need. If the gateway returns HTTP 429, wait for the `Retry-After` delay and retry with your saved cursor when a slot is free. Polling and ordinary tools remain available.
+
 Events contain identifiers, actor role, activity kind, time and available status information. Use `get_card` or `list_comments` to read current content. Check the latest card version before calling `start_card`. Watch `card.status_changed` for owner moves to `releasing` and recheck the card before starting a release. The Feedback-to-Ready notification also works through `card.ready`. Read the owner’s latest comments before starting the fixes.
 
 HTTP clients can read the same underlying records in project order at `GET /api/v1/projects/{project}/changes`. Omit `after` to get an empty page with the current cursor, pass `after=0` for retained history, or pass the previous HTTP cursor as `after` to continue. Pages contain up to 50 records. Keep these numeric cursors separate from MCP subscription cursors. Readiness and unblocking records begin with version 0.5.0.
@@ -134,6 +136,8 @@ HTTP clients can read the same underlying records in project order at `GET /api/
 ## Live board
 
 The browser opens one authenticated Server-Sent Events stream through the gateway. The gateway checks project access with the Blood service and sends change notifications after Blood confirms a write. Browser and agent writes use the existing HTTP and MCP interfaces. The browser fetches current data from the JSON API when a notification arrives.
+
+Browser sessions and direct owner-token requests share the owner credential's event-stream quota. Ordinary API relays and MCP backend requests have a 15-second upstream deadline, including the response body. The gateway stops waiting when the client disconnects. Health and event authorization use shorter deadlines. A timed-out write may already have committed. Verify the current state before retrying and reuse the original request ID when the operation supports it.
 
 On connect, reconnect, visibility changes, and every 30 seconds in a visible tab, Nagare refreshes the project list, full snapshots for the open board or archive, and attention counts for background projects. **Needs you** loads all accessible boards to show the actual questions and blockers. Live notifications update the affected project. The browser combines nearby refreshes, allows one request per snapshot at a time, and follows a request with another read when a later notification arrives during it.
 

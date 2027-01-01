@@ -58,7 +58,7 @@ export async function disconnectBrowserSession(browserProof: BrowserProof): Prom
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly type?: string) {
+  constructor(message: string, readonly status: number, readonly type?: string, readonly retryAfterMs?: number) {
     super(message);
   }
 }
@@ -299,7 +299,10 @@ async function apiError(response: Response): Promise<ApiError> {
   } catch {
     // A proxy failure may not have a JSON body.
   }
-  return new ApiError(problem?.detail ?? problem?.title ?? `Request failed (${response.status})`, response.status, problem?.type);
+  const retryAfter = response.status === 429 ? response.headers.get("Retry-After") : null;
+  const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : NaN;
+  const retryAfterMs = Number.isFinite(seconds) ? Math.min(seconds * 1000, 2_147_483_647) : undefined;
+  return new ApiError(problem?.detail ?? problem?.title ?? `Request failed (${response.status})`, response.status, problem?.type, retryAfterMs);
 }
 
 function eventBoundary(buffer: string): { index: number; length: number } | null {

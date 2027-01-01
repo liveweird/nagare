@@ -85,6 +85,7 @@ export function useWorkspaceSync(
     const listen = async () => {
       let delay = 500;
       while (!controller.signal.aborted) {
+        let retryAfter = 0;
         try {
           await api.listenForEvents(controller.signal, receive);
           delay = 500;
@@ -94,8 +95,9 @@ export function useWorkspaceSync(
             onInvalid(error.message);
             return;
           }
+          if (error instanceof ApiError) retryAfter = error.retryAfterMs ?? 0;
         }
-        await abortableDelay(delay, controller.signal);
+        await abortableDelay(Math.max(delay, retryAfter), controller.signal);
         delay = Math.min(delay * 2, 5_000);
       }
     };

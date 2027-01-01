@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import type { AddressInfo } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import express from "express";
-import { createApp } from "../src/app.js";
+import { createApp, type EdgeConfig } from "../src/app.js";
 import { BackendClient } from "../src/backend.js";
 import type { AgentRunReport } from "../src/domain.js";
 import type { BoardInvalidation } from "../src/events.js";
@@ -106,6 +107,96 @@ test("forwards cache policy for one-time agent token responses", async () => {
   });
   assert.equal(response.status, 201);
   assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("upstream timeouts cover relay headers and body and allow the next request", async () => {
+  const api = express();
+  api.get("/api/v1/stall/:phase", (request, response) => {
+    if (request.params.phase === "body") {
+      response.set({ "Cache-Control": "public", Location: "/stale-location" });
+      response.flushHeaders();
+      response.write('{"incomplete":');
+    }
+    const cleanup = setTimeout(() => response.destroy(), 2_500);
+    response.once("close", () => clearTimeout(cleanup));
+  });
+  api.get("/api/v1/projects", (_request, response) => response.json({ projects: [] }));
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api), { upstreamTimeoutMs: 120 });
+  for (const phase of ["headers", "body"]) {
+    const response = await fetch(`${origin}/api/v1/stall/${phase}`, { signal: AbortSignal.timeout(2_000) });
+    assert.equal(response.status, 504);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("location"), null);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/problem\+json/);
+    assert.deepEqual(await response.json(), {
+      type: "about:blank",
+      title: "Gateway Timeout",
+      status: 504,
+      detail: "The Nagare API did not respond in time",
+    });
+  }
+  const recovered = await fetch(`${origin}/api/v1/projects`);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(await recovered.json(), { projects: [] });
+});
+
+test("disconnecting an ordinary HTTP or MCP request cancels its upstream fetch", { timeout: 7_000 }, async () => {
+  const api = express();
+  allowAgentSessions(api);
+  let upstreamStarted = Promise.withResolvers<void>();
+  let upstreamClosed = Promise.withResolvers<void>();
+  api.get("/api/v1/projects", (_request, response) => {
+    const closed = upstreamClosed;
+    const cleanup = setTimeout(() => {
+      closed.reject(new Error("The gateway did not cancel its upstream fetch"));
+      response.destroy();
+    }, 2_000);
+    response.once("close", () => {
+      clearTimeout(cleanup);
+      closed.resolve();
+    });
+    upstreamStarted.resolve();
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api), { upstreamTimeoutMs: 4_000 });
+  for (const transport of ["HTTP", "MCP"]) {
+    upstreamStarted = Promise.withResolvers<void>();
+    upstreamClosed = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2_500)]);
+    const completed = transport === "HTTP"
+      ? fetch(`${origin}/api/v1/projects`, { signal })
+      : mcpRequest(origin, agentToken, "tools/call", { name: "list_projects" }, signal);
+    const aborted = assert.rejects(completed, { name: "AbortError" });
+    await upstreamStarted.promise;
+    controller.abort();
+    await Promise.all([aborted, upstreamClosed.promise]);
+  }
+});
+
+test("an MCP backend deadline also includes a stalled JSON body", async () => {
+  const api = express();
+  allowAgentSessions(api);
+  let stall = true;
+  api.get("/api/v1/projects", (_request, response) => {
+    if (!stall) {
+      response.json({ projects: [] });
+      return;
+    }
+    response.type("application/json").flushHeaders();
+    response.write('{"projects":');
+    const cleanup = setTimeout(() => response.destroy(), 2_500);
+    response.once("close", () => clearTimeout(cleanup));
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const { origin } = await startEdge(webRoot, await listen(api), { upstreamTimeoutMs: 120 });
+  const response = await mcpRequest(origin, agentToken, "tools/call", { name: "list_projects" });
+  const message = (await readMcpJson(response)) as { result: { isError: boolean; content: { text: string }[] } };
+  assert.equal(message.result.isError, true);
+  assert.match(message.result.content[0]?.text ?? "", /did not respond in time/);
+  stall = false;
+  assert.deepEqual(await callTool(origin, "list_projects", {}, 12), { projects: [] });
 });
 
 test("requires a Blood-verified agent session before MCP dispatch", async () => {
@@ -757,6 +848,126 @@ test("rejects an unauthorized event stream with the backend problem", async () =
   assert.deepEqual(await response.json(), { title: "Unauthorized", status: 401 });
 });
 
+test("event streams share per-credential capacity across board and MCP", async t => {
+  const api = express();
+  allowAgentSessions(api);
+  const otherToken = "another-local-test-agent";
+  let projectChecks = 0;
+  let changeChecks = 0;
+  api.get("/api/v1/projects", (request, response) => {
+    projectChecks += 1;
+    const token = request.header("authorization")?.replace(/^bearer +/i, "");
+    if (token === agentToken || token === otherToken) {
+      response.json({ projects: [{ slug: "nagare", name: "Nagare" }] });
+      return;
+    }
+    response.status(401).json({ status: 401, title: "Unauthorized" });
+  });
+  api.get("/api/v1/projects/nagare/changes", (_request, response) => {
+    changeChecks += 1;
+    response.json({ cursor: "0", events: [], hasMore: false });
+  });
+  const webRoot = await mkdtemp(join(tmpdir(), "nagare-edge-"));
+  const edge = createApp({ webRoot, apiOrigin: await listen(api), maxStreamsPerCredential: 2 });
+  const origin = await listen(edge.app, edge.close);
+  const params = { name: "board.changed", arguments: { project: "nagare" } };
+  const streams: AbortController[] = [];
+
+  async function openMcpStream() {
+    const stream = new AbortController();
+    streams.push(stream);
+    const response = await mcpRequest(origin, agentToken, "events/stream", params,
+      AbortSignal.any([stream.signal, AbortSignal.timeout(10_000)]));
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+    assert.ok(response.body);
+    const reader = response.body.getReader();
+    try {
+      const decoder = new TextDecoder();
+      let frame = "";
+      while (!frame.includes("notifications/events/active")) {
+        const part = await reader.read();
+        assert.equal(part.done, false);
+        frame += decoder.decode(part.value, { stream: true });
+      }
+    } finally { reader.releaseLock(); }
+    return stream;
+  }
+
+  function boardStream(token: string, signal = AbortSignal.timeout(2_000)) {
+    return fetch(`${origin}/api/v1/events`, {
+      headers: { authorization: `bearer ${token}` },
+      signal,
+    });
+  }
+
+  async function assertLimited(response: Response) {
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get("retry-after"), "5");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), {
+      type: "about:blank",
+      title: "Too Many Requests",
+      status: 429,
+      detail: "This credential already has too many open event streams",
+    });
+  }
+
+  try {
+    const first = await openMcpStream();
+    let before = changeChecks;
+    await delay(2_250);
+    const one = changeChecks - before;
+    const second = await openMcpStream();
+    before = changeChecks;
+    await delay(2_250);
+    const two = changeChecks - before;
+    t.diagnostic(`Idle project-log checks over 2.25 seconds: one stream ${one}, two streams ${two}`);
+    assert.ok(one >= 1 && one <= 3, `one idle stream made ${one} checks`);
+    assert.ok(two > one && two <= 6, `two idle streams made ${two} checks`);
+
+    await assertLimited(await boardStream(agentToken));
+    await assertLimited(await mcpRequest(origin, agentToken, "events/stream", params));
+    await assertLimited(await mcpRequest(origin, agentToken, "subscriptions/listen", {}));
+    assert.equal((await boardStream("invalid")).status, 401);
+    assert.equal((await mcpRequest(origin, "invalid", "events/stream", params)).status, 401);
+    const poll = await mcpRequest(origin, agentToken, "events/poll", params);
+    assert.equal(poll.status, 200);
+    assert.deepEqual((await readMcpJson(poll) as { result: { events: unknown[] } }).result.events, []);
+
+    const other = new AbortController();
+    streams.push(other);
+    const checkedBefore = projectChecks;
+    const separate = await boardStream(otherToken, other.signal);
+    assert.equal(separate.status, 200);
+    assert.equal(projectChecks - checkedBefore, 1);
+    other.abort();
+
+    first.abort();
+    const reopened = new AbortController();
+    streams.push(reopened);
+    let board = await boardStream(agentToken, reopened.signal);
+    for (let attempt = 0; board.status === 429 && attempt < 8; attempt++) {
+      await board.body?.cancel();
+      await delay(25);
+      board = await boardStream(agentToken, reopened.signal);
+    }
+    assert.equal(board.status, 200);
+    await assertLimited(await mcpRequest(origin, agentToken, "events/stream", params));
+
+    second.abort();
+    before = changeChecks;
+    await delay(1_100);
+    assert.equal(changeChecks, before);
+    const reader = board.body!.getReader();
+    await edge.close();
+    await assert.rejects(reader.closed);
+  } finally {
+    for (const stream of streams) stream.abort();
+    await edge.close();
+  }
+});
+
 test("announces a new visible project when a concurrent board write authorizes first", async () => {
   const ownerToken = "owner-token-is-also-long-enough";
   const projects = new Map([["nagare", "Nagare"]]);
@@ -960,8 +1171,9 @@ test("publishes only a newly committed Markdown import", async () => {
   assert.deepEqual(published, [{ type: "board", project: "my project" }]);
 });
 
-async function startEdge(webRoot: string, apiOrigin: string): Promise<{ origin: string }> {
-  const edge = createApp({ apiOrigin, webRoot });
+async function startEdge(webRoot: string, apiOrigin: string, options: Partial<Pick<EdgeConfig,
+  "upstreamTimeoutMs" | "maxStreamsPerCredential">> = {}): Promise<{ origin: string }> {
+  const edge = createApp({ apiOrigin, webRoot, ...options });
   return { origin: await listen(edge.app, edge.close) };
 }
 
@@ -994,6 +1206,27 @@ async function readMcpJson(response: globalThis.Response): Promise<unknown> {
     : responseText;
   assert.ok(responseJson);
   return JSON.parse(responseJson) as unknown;
+}
+
+function mcpRequest(origin: string, token: string, method: string, params: Record<string, unknown>, signal = AbortSignal.timeout(10_000)) {
+  const protocol = "2026-07-28";
+  return fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "mcp-protocol-version": protocol,
+      "mcp-method": method,
+      ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: {
+      "io.modelcontextprotocol/protocolVersion": protocol,
+      "io.modelcontextprotocol/clientInfo": { name: "nagare-events-test", version: "1" },
+      "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/events": {} } },
+    } } }),
+    signal,
+  });
 }
 
 async function callTool(origin: string, name: string, args: Record<string, unknown>, id: number): Promise<unknown> {

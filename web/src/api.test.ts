@@ -34,6 +34,15 @@ describe("NagareApi", () => {
     await expect(new NagareApi("owner-secret").moveCard("aleph", card, "done")).rejects.toEqual(new ApiError("This card changed", 409, "urn:nagare:problem:stale-card"));
   });
 
+  it("reads Retry-After when the event stream is at capacity", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Too many streams" }), {
+      status: 429, headers: { "Retry-After": "5" },
+    })));
+    await expect(new NagareApi("owner-secret").listenForEvents(new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      status: 429, retryAfterMs: 5_000,
+    });
+  });
+
   it("replaces card details against the editor's original version", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...card, version: 4, description: "Updated", tags: ["release", "urgent"] }), {
       status: 200,

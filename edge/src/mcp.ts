@@ -220,12 +220,15 @@ export function createNagareMcpHandler(
   apiOrigin: string,
   fetchImpl: typeof fetch = fetch,
   publish: (invalidation: BoardInvalidation) => void = () => {},
+  upstreamTimeoutMs?: number,
 ) {
   return createMcpHandler(context => buildServer(new BackendClient(
     apiOrigin,
     context.requestInfo?.headers.get("authorization") ?? "",
     fetchImpl,
     publish,
+    context.requestInfo?.signal,
+    upstreamTimeoutMs,
   )));
 }
 

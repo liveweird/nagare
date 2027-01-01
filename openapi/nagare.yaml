@@ -219,6 +219,8 @@ paths:
         Notifications can be coalesced. Read the current project list and board
         snapshots after connecting or reconnecting. The stream does not replay
         missed events.
+        A credential can open at most eight event streams per gateway. Browser
+        sessions share the quota of their underlying owner credential.
       responses:
         '200':
           description: A stream of Server-Sent Events. Comment lines can be used as heartbeats.
@@ -233,6 +235,15 @@ paths:
                 data: {"project":"nagare"}
 
         '401': { $ref: '#/components/responses/Problem' }
+        '429':
+          description: The credential already has eight open event streams.
+          headers:
+            Retry-After:
+              description: Delay in seconds before retrying.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/board:
     parameters:
