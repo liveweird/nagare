@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18.0 (2027-01-01)
+
+- **Search → Card ID** finds an exact card ID. Enter it with or without the leading `#`.
+- **Search → More filters → Not changed in the last** finds cards last updated before your chosen window. Use minutes, hours, or days alongside the other filters.
+- **Status history** uses the configured column color for each visit, including the current status.
+- **More → Group by lane** has a lane icon aligned with the other actions.
+
+### Upgrading from 0.17.0
+
+Run `make up` to rebuild the local stack and `make open` to sign in. The database schema is unchanged.
+
 ## 0.17.0 (2027-01-01)
 
 ### Board

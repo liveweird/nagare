@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { NagareApi } from "./api";
+import { useColumnColors } from "./columnColors";
 import { STATUS_LABEL, type Card, type CardStatusVisit } from "./types";
 import "./card-status-history.css";
 
@@ -32,7 +33,8 @@ function parseVisit(visit: CardStatusVisit): TimedVisit {
   return { ...visit, start, end };
 }
 
-function StatusChart({ visits }: { visits: TimedVisit[] }) {
+function StatusChart({ project, visits }: { project: string; visits: TimedVisit[] }) {
+  const columnColors = useColumnColors(project);
   const [now, setNow] = useState(Date.now);
   const first = visits[0];
   const last = visits[visits.length - 1];
@@ -65,7 +67,7 @@ function StatusChart({ visits }: { visits: TimedVisit[] }) {
                 <span>{durationLabel(duration)}{visit.endedAt === null ? " · Ongoing" : ""}</span>
               </div>
               <div className="status-history-track" aria-hidden="true">
-                <span className="status-history-bar" data-ongoing={visit.endedAt === null || undefined} style={{
+                <span className="status-history-bar" data-column-color={columnColors[visit.status]} data-ongoing={visit.endedAt === null || undefined} style={{
                   marginInlineStart: `${(visit.start - first.start) * 100 / span}%`,
                   inlineSize: `${duration * 100 / span}%`,
                 }} />
@@ -109,7 +111,7 @@ export function CardStatusHistory({ api, project, card }: {
           <p className="empty-copy">Could not load status history.</p>
           <button type="button" onClick={() => setRetry((previous) => previous + 1)}>Retry status history</button>
         </div>
-      ) : visible.visits.length === 0 ? <p className="empty-copy">No status history yet.</p> : <StatusChart visits={visible.visits} />}
+      ) : visible.visits.length === 0 ? <p className="empty-copy">No status history yet.</p> : <StatusChart project={project} visits={visible.visits} />}
     </section>
   );
 }

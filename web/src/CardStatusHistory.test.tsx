@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CardStatusHistory } from "./CardStatusHistory";
 import { NagareApi } from "./api";
+import { resetColumnColors, setColumnColor } from "./columnColors";
 import type { CardStatusVisit } from "./types";
 
 const card = { id: "355", status: "ready", version: 3 } as const;
@@ -36,6 +37,24 @@ it("keeps repeat visits distinct, scales bars on one axis, and updates the ongoi
 
   act(() => vi.advanceTimersByTime(5_000));
   expect(within(rows[2]).getByText("1h 5s · Ongoing")).toBeInTheDocument();
+});
+
+it("updates an open chart when its project's column color changes", async () => {
+  const project = "history-color-check";
+  const api = new NagareApi("owner");
+  const read = vi.spyOn(api, "cardStatusHistory").mockResolvedValue({ visits: [
+    { status: "ready", startedAt: "2026-12-31T09:00:00Z", endedAt: "2026-12-31T10:00:00Z" },
+  ] });
+  render(<CardStatusHistory api={api} project={project} card={card} />);
+
+  const row = await screen.findByRole("listitem");
+  const bar = row.querySelector(".status-history-bar");
+  expect(bar).not.toHaveAttribute("data-column-color");
+  act(() => setColumnColor(project, "ready", "amber"));
+  expect(bar).toHaveAttribute("data-column-color", "amber");
+  act(() => resetColumnColors(project));
+  expect(bar).not.toHaveAttribute("data-column-color");
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 it("aborts an old card read and ignores its late response when changing card or project", async () => {

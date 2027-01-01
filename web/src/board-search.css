@@ -30,13 +30,13 @@
 }
 
 .board-search-primary {
-  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(4.5rem, 20%, 9rem)) max-content;
   align-items: end;
 }
 
 .board-search-primary label,
 .board-search-extra > label,
-.board-search-recent label {
+.board-search-window label {
   min-inline-size: 0;
   gap: 4px;
 }
@@ -105,7 +105,7 @@
 }
 
 .board-filter-group p,
-.board-search-recent p {
+.board-search-window p {
   margin: 0;
   font-size: .74rem;
   line-height: 1.4;
@@ -151,7 +151,14 @@
   accent-color: var(--brand-7);
 }
 
-.board-search-recent {
+.board-search-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+  gap: 8px;
+}
+
+.board-search-window {
   display: grid;
   grid-template-columns: minmax(0, 9rem) minmax(0, 6.5rem);
   gap: 4px 8px;
@@ -159,12 +166,17 @@
   min-inline-size: 0;
 }
 
-.board-search-recent p { grid-column: 1 / -1; }
+.board-search-window p { grid-column: 1 / -1; }
 
 @container board-main (inline-size < 32rem) {
   .board-inline-tools:has(.board-search) { max-block-size: 32dvh; }
   .board-search-content { padding: 8px; }
   .board-search-primary > button { padding-inline: 6px; }
+}
+
+@container board-main (inline-size < 17rem) {
+  .board-search-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .board-search-primary > button { grid-column: 1 / -1; justify-self: start; }
 }
 
 @media (pointer: coarse) {

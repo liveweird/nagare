@@ -1,5 +1,5 @@
 import { useId, type RefObject } from "react";
-import { BOARD_FLAGS, FLAG_LABELS, boardCutoff, type BoardFilters } from "./boardFilters";
+import { BOARD_FLAGS, FLAG_LABELS, boardCutoff, type BoardFilters, type BoardTimeWindow } from "./boardFilters";
 import { ChevronIcon, CloseIcon } from "./icons";
 import { STATUS_LABEL, type Status } from "./types";
 import "./board-search.css";
@@ -56,14 +56,44 @@ function FilterChoices<T extends string>({ name, group, options, selected, label
   );
 }
 
+function TimeWindowFilter({ label, unitLabel, value, onChange }: {
+  label: string;
+  unitLabel: string;
+  value: BoardTimeWindow;
+  onChange: (value: BoardTimeWindow) => void;
+}) {
+  const errorId = useId();
+  const invalid = value.amount !== "" && boardCutoff(value, 0) === null;
+  return (
+    <div className="board-search-window">
+      <label>{label}
+        <input type="number" min={1} step={1} inputMode="numeric" value={value.amount}
+          aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
+          onChange={(event) => onChange({ ...value, amount: event.currentTarget.value })} />
+      </label>
+      <label>
+        <span className="sr-only">{unitLabel}</span>
+        <select value={value.unit} onChange={(event) => onChange({ ...value, unit: event.currentTarget.value as BoardTimeWindow["unit"] })}>
+          <option value="minutes">Minutes</option>
+          <option value="hours">Hours</option>
+          <option value="days">Days</option>
+        </select>
+      </label>
+      {invalid && <p id={errorId} className="form-error">Enter a positive whole number for this time unit.</p>}
+    </div>
+  );
+}
+
 export function BoardSearchPanel({ id, titleInput, criteria, onChange, onClear, statuses, lanes, tags }: BoardSearchPanelProps) {
-  const invalidTime = criteria.changedAmount !== "" && boardCutoff(criteria, 0) === null;
   return (
     <search className="board-search" id={id} aria-label="Board search filters">
       <div className="board-search-content">
         <div className="board-search-primary">
           <label>Title
             <input ref={titleInput} type="search" value={criteria.title} onChange={(event) => onChange({ ...criteria, title: event.currentTarget.value })} />
+          </label>
+          <label>Card ID
+            <input type="search" inputMode="numeric" value={criteria.cardId} onChange={(event) => onChange({ ...criteria, cardId: event.currentTarget.value })} />
           </label>
           <button type="button" className="action-with-icon" onClick={onClear}><CloseIcon /> Clear filters</button>
         </div>
@@ -87,23 +117,11 @@ export function BoardSearchPanel({ id, titleInput, criteria, onChange, onClear, 
                 label={(flag) => FLAG_LABELS[flag]} onChange={(flags) => onChange({ ...criteria, flags })}
                 hint="Match all selected flags." />
             </div>
-            <div className="board-search-recent">
-              <label>Changed in the last
-                <input type="number" min={1} step={1} inputMode="numeric" value={criteria.changedAmount}
-                  aria-invalid={invalidTime || undefined} aria-describedby={invalidTime ? `${id}-time-error` : undefined}
-                  onChange={(event) => onChange({ ...criteria, changedAmount: event.currentTarget.value })} />
-              </label>
-              <label>
-                <span className="sr-only">Time unit</span>
-                <select value={criteria.changedUnit} onChange={(event) => {
-                  onChange({ ...criteria, changedUnit: event.currentTarget.value as BoardFilters["changedUnit"] });
-                }}>
-                  <option value="minutes">Minutes</option>
-                  <option value="hours">Hours</option>
-                  <option value="days">Days</option>
-                </select>
-              </label>
-              {invalidTime && <p id={`${id}-time-error`} className="form-error">Enter a positive whole number for this time unit.</p>}
+            <div className="board-search-windows">
+              <TimeWindowFilter label="Changed in the last" unitLabel="Time unit for recent changes"
+                value={criteria.changed} onChange={(changed) => onChange({ ...criteria, changed })} />
+              <TimeWindowFilter label="Not changed in the last" unitLabel="Time unit for inactivity"
+                value={criteria.unchanged} onChange={(unchanged) => onChange({ ...criteria, unchanged })} />
             </div>
           </div>
         </details>

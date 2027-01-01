@@ -54,10 +54,10 @@
 .status-history-bar {
   flex: none;
   border-radius: inherit;
-  background: var(--brand-6);
+  background: var(--column-accent, var(--brand-6));
 }
 
-.status-history-bar[data-ongoing] { background: var(--brand-8); }
+.status-history-bar[data-ongoing] { background: var(--column-accent, var(--brand-8)); }
 
 .status-history-error {
   display: flex;

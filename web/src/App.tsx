@@ -517,13 +517,16 @@ function BoardView({ api, project, board, boardRead, focusLane, selectedCard, su
   const lanes = useMemo(() => orderedBoardLanes(board), [board]);
   const cardCount = focusLane === undefined ? board.cards.length : board.cards.filter((card) => card.lane === focusLane).length;
   const search = projectSearch.get(project.slug) ?? CLOSED_BOARD_SEARCH;
-  const cutoff = boardCutoff(search.filters, filterTime);
-  const filterCount = boardFilterCount(search.filters, cutoff);
-  const matchingCards = useMemo(() => filterCount ? filterBoardCards(board.cards, search.filters, cutoff) : undefined,
-    [board.cards, search.filters, cutoff, filterCount]);
+  const cutoffs = useMemo(() => ({
+    changed: boardCutoff(search.filters.changed, filterTime),
+    unchanged: boardCutoff(search.filters.unchanged, filterTime),
+  }), [search.filters.changed, search.filters.unchanged, filterTime]);
+  const filterCount = boardFilterCount(search.filters, cutoffs);
+  const matchingCards = useMemo(() => filterCount ? filterBoardCards(board.cards, search.filters, cutoffs) : undefined,
+    [board.cards, search.filters, cutoffs, filterCount]);
   const matchingCount = focusLane === undefined ? matchingCards?.length : matchingCards?.filter((card) => card.lane === focusLane).length;
   const tagChoices = useMemo(() => boardTagChoices(board.cards), [board.cards]);
-  const timeFilterActive = cutoff !== null;
+  const timeFilterActive = cutoffs.changed !== null || cutoffs.unchanged !== null;
   useEffect(() => {
     if (!timeFilterActive) return;
     const timer = window.setInterval(() => setFilterTime(Date.now()), 5_000);
@@ -800,6 +803,7 @@ function Changelog() {
   return (
     <section className="changelog-page">
       <header className="page-heading"><div><h1>Changelog</h1><p>What changed in Nagare.</p></div></header>
+      <article><span>0.18.0</span><h2>Search by ID and inactivity</h2><p>Find a card by its exact ID or filter for cards that have gone quiet. Status history bars use the configured column colors, and Group by lane has its own icon.</p></article>
       <article><span>0.17.0</span><h2>Compact board search and agent attribution</h2><p>Search keeps matches in view on narrow boards. More groups board actions, and the Changes panel identifies the managed agent credential behind new activity.</p></article>
       <article><span>0.16.1</span><h2>Board reliability and keyboard navigation</h2><p>Boards show loading and retry states. Narrow boards open on a populated status, mobile navigation keeps keyboard focus, and the status light reflects database readiness.</p></article>
       <article><span>0.16.0</span><h2>Compact task actions and token breakdowns</h2><p>Use the header icons to move, merge, split, or archive cards. Recorded tokens shows separate input and output totals grouped by model or agent client.</p></article>
