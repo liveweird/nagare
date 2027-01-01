@@ -15,6 +15,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 10, name: "feedback_status", up: FEEDBACK_STATUS },
         sql.Migration { version: 11, name: "agent_runs", up: AGENT_RUNS },
         sql.Migration { version: 12, name: "card_focus", up: CARD_FOCUS },
+        sql.Migration { version: 13, name: "agent_event_attribution", up: AGENT_EVENT_ATTRIBUTION },
     ]
 }
 
@@ -203,4 +204,9 @@ CREATE TABLE card_agent_runs (
 
 priv const CARD_FOCUS: str = r#"
 ALTER TABLE cards ADD COLUMN focused BOOLEAN NOT NULL DEFAULT FALSE;
+"#
+
+priv const AGENT_EVENT_ATTRIBUTION: str = r#"
+ALTER TABLE card_events ADD COLUMN agent_token_id BIGINT REFERENCES project_agent_tokens(id);
+ALTER TABLE card_events ADD CONSTRAINT card_event_agent_attribution CHECK (agent_token_id IS NULL OR actor = 'agent');
 "#

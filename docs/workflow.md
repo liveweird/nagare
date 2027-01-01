@@ -16,6 +16,8 @@ The owner can create, list, and revoke named agent tokens on each project board.
 
 The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PROJECT`. Restoring a database backup restores the managed tokens’ state at the time of the backup. Review restored credentials and revoke any that should no longer work.
 
+For activity recorded with a managed credential, the owner can match the token ID in **Changes**, under the board's project tools, to the ID beside the label in **Agent tokens**. Revoked credentials retain their IDs for attribution. Older events and activity from the original configured credential display the actor role.
+
 ## Card details
 
 Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are stored as text and rendered as Markdown in the browser’s details panel. Tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.

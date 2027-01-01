@@ -100,6 +100,7 @@ priv struct ActivityEvent {
     title: Option<str>,
     kind: str,
     actor: str,
+    @std.Json(rename: "agentTokenId") agent_token_id: Option<str>,
     detail: str,
     @std.Json(rename: "createdAt") created_at: str,
     archived: bool,
@@ -119,6 +120,7 @@ priv struct ActivityRow {
     title: Option<str>,
     kind: Option<str>,
     actor: Option<str>,
+    agent_token_id: Option<i64>,
     detail: Option<str>,
     created_at: Option<str>,
     archived: Option<bool>,
@@ -235,7 +237,7 @@ pub fn board_activity_handler(principal: Principal, req: http.Request) -> http.R
         let .Some(id) = row.id else { continue }
         events.push(ActivityEvent {
             id: "${id}", card_id: optional_id(row.card_id), title: row.title.clone(), kind: row.kind.clone() ?? "",
-            actor: row.actor.clone() ?? "", detail: row.detail.clone() ?? "", created_at: row.created_at.clone() ?? "",
+            actor: row.actor.clone() ?? "", agent_token_id: optional_id(row.agent_token_id), detail: row.detail.clone() ?? "", created_at: row.created_at.clone() ?? "",
             archived: row.archived ?? false,
         })
     }
@@ -279,6 +281,6 @@ priv fn search_card_rows(project: str, filters: CardSearchFilters) -> Vec<CardSu
 priv fn activity_rows(project: str, owner: bool, after: i64, before: i64, fetch: i64) -> Option<Vec<ActivityRow>> needs { sql.Db } fails { sql.Error } {
     let exists = project_exists(project)?
     if !exists { return .None }
-    let rows = sql"WITH p AS (SELECT id FROM projects WHERE slug = $project), visible AS (SELECT e.id, CASE WHEN $owner OR c.archived_at IS NULL THEN e.card_id END AS card_id, CASE WHEN $owner OR c.archived_at IS NULL THEN c.title END AS title, e.kind, e.actor, CASE WHEN $owner OR (c.archived_at IS NULL AND e.kind NOT IN ('merged', 'merged_into', 'split', 'split_from')) THEN LEFT(e.detail, 200) ELSE '' END AS detail, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, c.archived_at IS NOT NULL AS archived FROM card_events AS e CROSS JOIN p LEFT JOIN cards AS c ON c.id = e.card_id WHERE (e.project_id = p.id OR c.project_id = p.id) AND ($owner OR e.project_id = p.id OR c.archived_at IS NULL OR e.kind IN ('archived', 'merged_into'))), latest AS (SELECT MAX(id)::text AS latest_event_id FROM visible), page AS (SELECT id, card_id, title, kind, actor, detail, created_at, archived FROM visible WHERE id > $after AND ($before = 0 OR id < $before) ORDER BY id DESC LIMIT $fetch) SELECT page.id, page.card_id, page.title, page.kind, page.actor, page.detail, page.created_at, page.archived, latest.latest_event_id FROM latest LEFT JOIN page ON TRUE ORDER BY page.id DESC NULLS LAST".query_as<ActivityRow>()?
+    let rows = sql"WITH p AS (SELECT id FROM projects WHERE slug = $project), visible AS (SELECT e.id, CASE WHEN $owner OR c.archived_at IS NULL THEN e.card_id END AS card_id, CASE WHEN $owner OR c.archived_at IS NULL THEN c.title END AS title, e.kind, e.actor, CASE WHEN $owner THEN e.agent_token_id END AS agent_token_id, CASE WHEN $owner OR (c.archived_at IS NULL AND e.kind NOT IN ('merged', 'merged_into', 'split', 'split_from')) THEN LEFT(e.detail, 200) ELSE '' END AS detail, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, c.archived_at IS NOT NULL AS archived FROM card_events AS e CROSS JOIN p LEFT JOIN cards AS c ON c.id = e.card_id WHERE (e.project_id = p.id OR c.project_id = p.id) AND ($owner OR e.project_id = p.id OR c.archived_at IS NULL OR e.kind IN ('archived', 'merged_into'))), latest AS (SELECT MAX(id)::text AS latest_event_id FROM visible), page AS (SELECT id, card_id, title, kind, actor, agent_token_id, detail, created_at, archived FROM visible WHERE id > $after AND ($before = 0 OR id < $before) ORDER BY id DESC LIMIT $fetch) SELECT page.id, page.card_id, page.title, page.kind, page.actor, page.agent_token_id, page.detail, page.created_at, page.archived, latest.latest_event_id FROM latest LEFT JOIN page ON TRUE ORDER BY page.id DESC NULLS LAST".query_as<ActivityRow>()?
     .Some(rows)
 }

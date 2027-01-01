@@ -1314,6 +1314,11 @@ components:
                   - type: 'null'
               kind: { type: string }
               actor: { enum: [owner, agent] }
+              agentTokenId:
+                description: The managed credential recorded for this event. Only owner requests can see its ID. Unattributed events return null.
+                anyOf:
+                  - $ref: '#/components/schemas/AgentTokenId'
+                  - type: 'null'
               detail: { type: string, maxLength: 200 }
               createdAt: { type: string, format: date-time }
               archived: { type: boolean }

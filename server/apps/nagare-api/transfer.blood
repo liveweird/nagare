@@ -65,7 +65,7 @@ pub fn structured_import_handler(principal: Principal, req: http.Request) -> htt
     let .Some(validated) = validate_structured_cards(body.cards) else { return bad_request("cards contain invalid fields, duplicate IDs, missing references, or a relationship cycle") }
     let request_id = body.request_id.clone()
     let payload_json = std.json.encode(validated)
-    match insert_structured_cards(project, request_id, payload_json, validated, principal.actor)? {
+    match insert_structured_cards(project, request_id, payload_json, validated, principal)? {
         .Created(card_ids) => http.Response.json(201, StructuredImportResponse { request_id, card_ids }),
         .Repeated(card_ids) => http.Response.json(200, StructuredImportResponse { request_id, card_ids }),
         .ProjectMissing => not_found("No such project"),
@@ -178,7 +178,7 @@ priv fn structured_receipt_payload(payload_json: str) -> sql.Query {
         FROM jsonb_array_elements(CAST($payload_json AS jsonb)) WITH ORDINALITY AS cards(item, ordinal))"
 }
 
-priv fn insert_structured_cards(project: str, request_id: str, payload_json: str, cards: Vec<StructuredCardInput>, actor: Actor) -> StructuredImportResult needs { sql.Db } fails { sql.Error } {
+priv fn insert_structured_cards(project: str, request_id: str, payload_json: str, cards: Vec<StructuredCardInput>, principal: Principal) -> StructuredImportResult needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> StructuredImportResult {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -189,7 +189,7 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
             let ids: Vec<str> = try { std.json.decode<Vec<str>>(row.card_ids_json)? } catch { std.json.Bad { .. } => return .ReceiptCorrupt }
             return .Repeated(ids)
         }
-        if actor != .Owner {
+        if principal.actor != .Owner {
             for card in cards {
                 if card.status == .Some("releasing") { return .ReleaseApprovalRequired }
                 if card.focused ?? false { return .FocusOwnerRequired }
@@ -201,7 +201,8 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
                 if taken { return .ExternalIdTaken }
             }
         }
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let ids: Vec<i64> = []
         let card_ids: Vec<str> = []
         for card in cards {
@@ -215,8 +216,8 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
             let archived = card.archived ?? false
             let rank: i64 = tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND archived_at IS NULL")?
             let id: i64 = tx.scalar<i64>(sql"INSERT INTO cards (project_id, title, lane, description, tags, focused, external_id, status, rank, version, archived_at) VALUES ($pid, $title, $lane, $description, CAST($tags_json AS jsonb), $focused, $external_id::text, $status, $rank, 1, CASE WHEN $archived THEN clock_timestamp() ELSE NULL END) RETURNING id")?
-            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'created', $by, $status)")?
-            if archived { let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'archived', $by, 'imported archived')")? }
+            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'created', $by, $status, $agent_token_id)")?
+            if archived { let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'archived', $by, 'imported archived', $agent_token_id)")? }
             ids.push(id)
             card_ids.push("${id}")
         }
@@ -234,7 +235,7 @@ priv fn insert_structured_cards(project: str, request_id: str, payload_json: str
                 let blocking = p.blocking ?? true
                 let _ = tx.exec(sql"INSERT INTO card_prerequisites (card_id, prerequisite_id, blocking) VALUES ($id, $prerequisite_id, $blocking)")?
             }
-            if (card.status ?? "new") == "ready" { let _ = tx.exec(record_ready(id, by))? }
+            if (card.status ?? "new") == "ready" { let _ = tx.exec(record_ready(id, by, agent_token_id))? }
             for item in card.checklist ?? [] {
                 let text = item.text
                 let checked = item.checked ?? false

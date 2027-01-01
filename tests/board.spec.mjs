@@ -1412,6 +1412,15 @@ test("the owner can issue, copy once, and revoke a token on its project board", 
     const secret = dialog.getByLabel("Agent token", { exact: true });
     await expect(secret).toBeVisible();
     expect(await secret.evaluate((input) => /^nagare_agent_[0-9a-f]{64}$/.test(input.value))).toBe(true);
+    const tokenId = dialog.getByText(/^Token #[1-9]\d*$/);
+    await expect(tokenId).toBeVisible();
+    const tokenIdLabel = await tokenId.textContent();
+    const { id } = await created.json();
+    const note = await request.post(`${origin}/api/v1/projects/${first.slug}/cards/${id}/comments`, {
+        headers: { authorization: `Bearer ${await secret.inputValue()}` },
+        data: { requestId: "browser-token-attribution", body: "An auditable change." },
+    });
+    expect(note.status()).toBe(201);
     await dialog.getByRole("button", { name: "Copy agent token", exact: true }).click();
     await expect.poll(() => secret.evaluate(async (input) => (await navigator.clipboard.readText()) === input.value)).toBe(true);
     await expect(dialog.getByText("Agent token copied.", { exact: true })).toBeVisible();
@@ -1436,6 +1445,15 @@ test("the owner can issue, copy once, and revoke a token on its project board", 
     page.once("dialog", (confirmation) => confirmation.accept());
     await reopened.getByRole("button", { name: "Revoke " + label, exact: true }).click();
     await expect(reopened.getByText("Revoked", { exact: true })).toBeVisible();
+    await expect(reopened.getByText(tokenIdLabel, { exact: true })).toBeVisible();
+    await reopened.getByRole("button", { name: "Close agent tokens", exact: true }).click();
+
+    await openBoardOptions(page);
+    await page.getByRole("button", { name: "Project tools", exact: true }).click();
+    const tools = page.getByRole("dialog", { name: first.name + " tools", exact: true });
+    await tools.getByRole("button", { name: "Changes", exact: true }).click();
+    const activity = tools.getByRole("listitem").filter({ hasText: "Comment added" });
+    await expect(activity.getByText(`agent · ${tokenIdLabel}`, { exact: false })).toBeVisible();
 });
 
 test("the owner can restructure cards and lanes and browse project changes", async ({ page, request }) => {

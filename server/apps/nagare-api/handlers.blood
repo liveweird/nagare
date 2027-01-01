@@ -242,7 +242,7 @@ pub fn confirm_markdown_handler(principal: Principal, req: http.Request) -> http
         return bad_request("expectedCandidates must contain 1 to 50 candidates")
     }
     let request_id = body.request_id.clone()
-    match confirm_markdown_import(project, body.source, body.expected_candidates, body.request_id, principal.actor, now_ms())? {
+    match confirm_markdown_import(project, body.source, body.expected_candidates, body.request_id, principal, now_ms())? {
         .Created(card_ids) => http.Response.json(201, MarkdownConfirmResponse { request_id, card_ids }),
         .Repeated(card_ids) => http.Response.json(200, MarkdownConfirmResponse { request_id, card_ids }),
         .ProjectMissing => not_found("No such project"),
@@ -272,7 +272,7 @@ pub fn create_card(principal: Principal, req: http.Request) -> http.Response nee
     let .Some(description) = clean_optional_message(body.description ?? "", 4000) else { return bad_request("The description must contain at most 4000 characters") }
     let .Some(tags) = clean_tags(body.tags ?? []) else { return bad_request("Tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
     if body.external_id is .Some(value) && !valid_external_id(value) { return bad_request("externalId must contain 1 to 200 characters on one line without surrounding whitespace") }
-    match add_card(project, title, lane, CardDetails { description, tags }, body.external_id, principal.actor, now_ms())? {
+    match add_card(project, title, lane, CardDetails { description, tags }, body.external_id, principal, now_ms())? {
         .Added(row) => card_json(201, row),
         .ProjectMissing => not_found("No such project"),
         .ExternalIdTaken => conflict("external-id-taken", "A card in this project already uses this external ID"),
@@ -317,7 +317,7 @@ pub fn update_details_handler(principal: Principal, req: http.Request) -> http.R
         },
         .None => .None,
     }
-    match update_details(project, id, CardPatch { title, lane, description, tags, focused: body.focused }, body.expected_version, principal.actor, now_ms())? {
+    match update_details(project, id, CardPatch { title, lane, description, tags, focused: body.focused }, body.expected_version, principal, now_ms())? {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -375,9 +375,9 @@ priv fn archive_change_handler(principal: Principal, req: http.Request, archive:
     let .Some(body) = json_body<ExpectedVersionRequest>(req) else { return bad_request("The body must contain expectedVersion") }
     if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
     let outcome = if archive {
-        archive_card(project, id, body.expected_version, principal.actor)?
+        archive_card(project, id, body.expected_version, principal)?
     } else {
-        restore_card(project, id, body.expected_version, principal.actor)?
+        restore_card(project, id, body.expected_version, principal)?
     }
     match outcome {
         .Changed(row) => card_json(200, row),
@@ -398,7 +398,7 @@ pub fn add_comment_handler(principal: Principal, req: http.Request) -> http.Resp
     let .Some(input) = json_body<CommentRequest>(req) else { return bad_request("The body must contain body and requestId") }
     let .Some(body) = clean_message(input.body, 4000) else { return bad_request("The comment body must contain 1 to 4000 characters") }
     if !valid_request_id(input.request_id) { return bad_request("requestId is invalid") }
-    match add_comment(project, id, body, input.request_id, principal.actor, now_ms())? {
+    match add_comment(project, id, body, input.request_id, principal, now_ms())? {
         .Added(rows) => comment_change_json(201, rows),
         .Repeated(rows) => comment_change_json(200, rows),
         .ProjectMissing => not_found("No such project"),
@@ -433,7 +433,7 @@ pub fn move_card_handler(principal: Principal, req: http.Request) -> http.Respon
         },
         .None => .None,
     }
-    move_response(move_card(project, id, body.status, body.expected_version, expected_status, before, feedback, principal.actor, now_ms())?)
+    move_response(move_card(project, id, body.status, body.expected_version, expected_status, before, feedback, principal, now_ms())?)
 }
 
 pub fn reorder_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -446,7 +446,7 @@ pub fn reorder_card_handler(principal: Principal, req: http.Request) -> http.Res
         .Ok(value) => value,
         .Err(()) => return bad_request("beforeCardId is invalid"),
     }
-    move_response(reorder_card(project, id, body.expected_version, before, principal.actor, now_ms())?)
+    move_response(reorder_card(project, id, body.expected_version, before, principal, now_ms())?)
 }
 
 pub fn merge_card_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -471,7 +471,7 @@ pub fn merge_card_handler(principal: Principal, req: http.Request) -> http.Respo
         },
         .None => .None,
     }
-    match merge_cards(project, id, body.expected_version, source_id, body.source_expected_version, description, tags, principal.actor, now_ms())? {
+    match merge_cards(project, id, body.expected_version, source_id, body.source_expected_version, description, tags, principal, now_ms())? {
         .Merged(rows) => merge_json(rows),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -515,7 +515,7 @@ pub fn split_card_handler(principal: Principal, req: http.Request) -> http.Respo
         let .Some(tags) = clean_tags(input.tags ?? []) else { return bad_request("Each child's tags must be unique single-line values of 1 to 40 characters, with at most 10 tags") }
         children.push(SplitChild { title, lane, description, tags })
     }
-    match split_card(project, id, body.expected_version, remaining_description, children, principal.actor, now_ms())? {
+    match split_card(project, id, body.expected_version, remaining_description, children, principal, now_ms())? {
         .Split(rows) => split_json(rows),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -540,7 +540,7 @@ pub fn relationship_handler(principal: Principal, req: http.Request) -> http.Res
     }
     if body.action != "clear_parent" && related is .None { return bad_request("relatedCardId is required") }
     if body.action != "add_prerequisite" && body.blocking is .Some { return bad_request("blocking is only valid for add_prerequisite") }
-    match change_relationship(project, id, body.expected_version, body.action, related, body.blocking, principal.actor)? {
+    match change_relationship(project, id, body.expected_version, body.action, related, body.blocking, principal)? {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -577,7 +577,7 @@ pub fn checklist_handler(principal: Principal, req: http.Request) -> http.Respon
     }
     if (body.action == "add" || body.action == "rename") && item_text is .None { return bad_request("text is required") }
     if body.action == "set_checked" && body.checked is .None { return bad_request("checked is required") }
-    match change_checklist(project, id, body.expected_version, body.action, item_id, item_text, body.checked, principal.actor)? {
+    match change_checklist(project, id, body.expected_version, body.action, item_id, item_text, body.checked, principal)? {
         .Changed(row) => card_json(200, row),
         .ProjectMissing => not_found("No such project"),
         .CardMissing => not_found("No such card"),
@@ -642,7 +642,7 @@ pub fn request_attention_handler(principal: Principal, req: http.Request) -> htt
     let .Some(body) = json_body<AttentionRequest>(req) else { return bad_request("The body must contain question, blocking and expectedVersion") }
     let .Some(question) = clean_message(body.question, 4000) else { return bad_request("The question must contain 1 to 4000 characters") }
     if body.expected_version < 1 { return bad_request("expectedVersion is invalid") }
-    attention_response(request_attention(project, id, question, body.blocking, body.expected_version, now_ms())?)
+    attention_response(request_attention(project, id, question, body.blocking, body.expected_version, principal, now_ms())?)
 }
 
 pub fn resolve_attention_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {

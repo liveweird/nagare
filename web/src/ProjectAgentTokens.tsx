@@ -200,6 +200,7 @@ export function ProjectAgentTokens({ api, project, onClose }: { api: NagareApi; 
                 <li key={token.id}>
                   <div>
                     <strong>{token.label}</strong>
+                    <span>Token #{token.id}</span>
                     <span>Created <time dateTime={token.createdAt}>{timestamp(token.createdAt)}</time></span>
                     {token.revokedAt && <span>Revoked <time dateTime={token.revokedAt}>{timestamp(token.revokedAt)}</time></span>}
                   </div>

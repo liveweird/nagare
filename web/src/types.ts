@@ -159,6 +159,7 @@ export interface ActivityEvent {
   title: string | null;
   kind: string;
   actor: Actor;
+  agentTokenId?: string | null;
   detail: string;
   createdAt: string;
   archived: boolean;

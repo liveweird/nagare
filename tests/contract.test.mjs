@@ -968,6 +968,67 @@ async function workflowFixture(slug, name) {
     return { params, token, create };
 }
 
+test("owner activity attributes managed writes and retains the original credential on retry", async () => {
+    const params = { project: "credential-attribution" };
+    await call("POST", "/api/v1/projects", {
+        token: owner, status: 201, body: { slug: params.project, name: "Credential attribution" },
+    });
+    const createCredential = () => call("POST", agentTokensPath, {
+        token: owner, status: 201, params, body: { label: "Coding agent" },
+    });
+    const [first, second] = await Promise.all([createCredential(), createCredential()]);
+    const rpc = await connectMcp(origin, second.token);
+    const invoke = (id, name, args) => rpc({ id, method: "tools/call", params: { name, arguments: { ...params, ...args } } });
+
+    const card = await call("POST", projectPath + "/cards", {
+        token: first.token, status: 201, params, body: { title: "Record the credential behind this task" },
+    });
+    const cardParams = { ...params, id: card.id };
+    const ready = await call("POST", cardPath + "/move", {
+        token: owner, params: cardParams, body: { status: "ready", expectedVersion: card.version },
+    });
+    const started = await invoke(2, "start_card", { cardId: card.id, expectedVersion: ready.version });
+    assert.notEqual(started.isError, true);
+    const note = { body: "Write once.", requestId: "credential-attribution-note" };
+    const posted = await call("POST", commentsPath, { token: first.token, status: 201, params: cardParams, body: note });
+    const replay = await invoke(3, "add_comment", { cardId: card.id, ...note });
+    assert.notEqual(replay.isError, true);
+    assert.deepEqual(replay.structuredContent.comment, posted.comment);
+
+    const imports = projectPath + "/imports/structured";
+    const batch = { requestId: "credential-attribution-import", cards: [{ ref: "one", title: "Imported with attribution", status: "ready" }] };
+    const imported = await call("POST", imports, { token: second.token, params, status: 201, body: batch });
+    assert.deepEqual(await call("POST", imports, { token: first.token, params, body: batch }), imported);
+    const [importedId] = imported.cardIds;
+
+    const activity = (token) => call("GET", projectPath + "/activity", { token, params });
+    const { events: before } = await activity(owner);
+    const id = first.credential.id;
+    await call("POST", revokeTokenPath, { token: owner, params: { ...params, id } });
+    const { events: after } = await activity(owner);
+    assert.deepEqual(after, before);
+    const attribution = (cardId) => after.filter((event) => event.cardId === cardId)
+        .map(({ kind, actor, agentTokenId }) => [kind, actor, agentTokenId]);
+    assert.deepEqual(attribution(card.id), [
+        ["comment_added", "agent", id],
+        ["moved", "agent", second.credential.id],
+        ["ready", "owner", null],
+        ["moved", "owner", null],
+        ["created", "agent", id],
+    ]);
+    assert.deepEqual(attribution(importedId), [
+        ["ready", "agent", second.credential.id],
+        ["created", "agent", second.credential.id],
+    ]);
+    assert.ok((await activity(second.token)).events.every(({ agentTokenId }) => agentTokenId === null));
+    const tool = await invoke(4, "list_activity", {});
+    assert.notEqual(tool.isError, true);
+    assert.deepEqual(JSON.parse(tool.content[0].text), tool.structuredContent);
+    assert.ok(tool.structuredContent.events.every((event) => !Object.hasOwn(event, "agentTokenId")));
+    assert.ok(after.every((event) => !Object.hasOwn(event, "token") && !Object.hasOwn(event, "tokenDigest")));
+    assert.ok([first, second].every(({ token }) => !JSON.stringify(after).includes(token)));
+});
+
 test("owner acceptance, feedback, and release gates govern HTTP and MCP moves", async () => {
     const { params, token, create } = await workflowFixture("agent-status-check", "Agent status check");
     const idea = await create("Ship the update", "Delivery");

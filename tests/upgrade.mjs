@@ -47,6 +47,9 @@ assert.deepEqual((await request("/cards/2/status-history")).visits, [
     { status: "ready", startedAt: "2026-12-29T12:00:00.000Z", endedAt: "2026-12-29T13:00:00.000Z" },
     { status: "in_progress", startedAt: "2026-12-29T13:00:00.000Z", endedAt: null },
 ]);
+const { events } = await request("/activity");
+const historicalAgentMove = events.find(({ cardId, kind, actor }) => cardId === "2" && kind === "moved" && actor === "agent");
+assert.equal(historicalAgentMove?.agentTokenId, null);
 
 const { cards: archived } = await request("/archive");
 assert.deepEqual(archived.map(({ id, archivedAt, focused }) => ({ id, archivedAt, focused })), [

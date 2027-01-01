@@ -7,6 +7,7 @@ pub struct Principal {
     pub actor: Actor,
     /// Only agents are scoped to one project.
     pub project: Option<str>,
+    pub agent_token_id: Option<i64>,
 }
 
 pub struct CardDetails {
@@ -114,7 +115,7 @@ pub struct CommentChangeResponse { pub comment: CommentResponse, pub card: CardR
 pub struct ProjectRow { pub id: i64, pub slug: str, pub name: str }
 
 @derive(sql.Row)
-pub struct AgentPrincipalRow { pub project: str }
+pub struct AgentPrincipalRow { pub id: i64, pub project: str }
 
 @derive(sql.Row)
 pub struct AgentTokenRow {

@@ -131,7 +131,10 @@ function ChangesPanel({ api, project, onOpenCard }: { api: NagareApi; project: s
       {error && <p className="form-error" role="alert">{error}</p>}
       {!busy && !error && events.length === 0 && <p className="empty-copy">No project activity yet.</p>}
       <ol className="activity-list">{events.map((event) => <li key={event.id}>
-        <div><strong>{activityKindLabel(event.kind)}{event.title ? ` · ${event.title}` : ""}</strong><span>{event.actor} · <time dateTime={event.createdAt}>{timestamp(event.createdAt)}</time>{event.archived ? " · Archived" : ""}</span></div>
+        <div>
+          <strong>{activityKindLabel(event.kind)}{event.title ? ` · ${event.title}` : ""}</strong>
+          <span>{event.actor}{event.agentTokenId ? ` · Token #${event.agentTokenId}` : ""} · <time dateTime={event.createdAt}>{timestamp(event.createdAt)}</time>{event.archived ? " · Archived" : ""}</span>
+        </div>
         <p>{event.detail}</p>
         {event.cardId && <button type="button" onClick={() => onOpenCard(event.cardId!, event.archived)}>Open {event.archived ? "archived card" : "card"}</button>}
       </li>)}</ol>

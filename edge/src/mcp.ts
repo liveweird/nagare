@@ -368,11 +368,14 @@ function buildServer(backend: BackendClient): McpServer {
       outputSchema: projectActivitySchema,
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
-    async ({ project, after, before, limit }) => toolResult(() => backend.listActivity(project, {
-      ...(after === undefined ? {} : { after }),
-      ...(before === undefined ? {} : { before }),
-      ...(limit === undefined ? {} : { limit }),
-    })),
+    async ({ project, after, before, limit }) => toolResult(async () => {
+      const page = await backend.listActivity(project, {
+        ...(after === undefined ? {} : { after }),
+        ...(before === undefined ? {} : { before }),
+        ...(limit === undefined ? {} : { limit }),
+      });
+      return projectActivitySchema.parse(page);
+    }),
   );
 
   server.registerTool(
