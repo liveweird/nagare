@@ -8,9 +8,11 @@
 
 .board-grid-frame .board-scroll {
   grid-row: 2;
+  scroll-padding-block-start: calc(var(--board-heading-height, 45px) + 4px);
 }
 
-.board-status-picker {
+.board-status-picker,
+.board-empty-status {
   display: none;
 }
 
@@ -336,12 +338,21 @@
   }
 
   .swimlane-status:not([data-narrow]),
-  .swimlane-cell:not([data-narrow]) {
+  .swimlane-cell:not([data-narrow]),
+  .swimlane[data-empty-in-status] {
     display: none;
   }
 
   .swimlane-status .status-toggle {
     display: none;
+  }
+
+  .board-empty-status {
+    display: block;
+    margin: 0;
+    padding: 14px 6px;
+    color: var(--muted);
+    font-size: .82rem;
   }
 }
 

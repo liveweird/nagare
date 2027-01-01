@@ -26,8 +26,11 @@ import { STATUSES, STATUS_LABEL, type Board, type Card, type CardComment, type I
 import "./card-move.css";
 
 type View = { type: "needs" } | { type: "board"; project: string; lane?: string } | { type: "archive"; project: string } | { type: "changelog" };
+type BoardRead = { received: boolean; error?: string; retrying?: boolean };
 
 const EMPTY_BOARD: Board = { cards: [] };
+const PENDING_BOARD: BoardRead = { received: false };
+const NARROW_NAVIGATION = "(max-width: 680px)";
 const CLOSED_BOARD_SEARCH = { open: false, filters: EMPTY_BOARD_FILTERS };
 
 function cardListRoute(project: string, location: CardLocation, lane?: string): WorkspaceRoute {
@@ -146,6 +149,7 @@ function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void
 function useWorkspace(api: NagareApi | null) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [boards, setBoards] = useState<Record<string, Board>>({});
+  const [boardReads, setBoardReads] = useState<Record<string, BoardRead>>({});
   const [archives, setArchives] = useState<Record<string, Board>>({});
   const [archiveLoading, setArchiveLoading] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
@@ -173,6 +177,8 @@ function useWorkspace(api: NagareApi | null) {
     if (!api) return;
     const sequence = (requestSequences.current[slug] ?? 0) + 1;
     requestSequences.current[slug] = sequence;
+    setBoardReads((current) => current[slug]?.error && !current[slug].retrying
+      ? { ...current, [slug]: { ...current[slug], retrying: true } } : current);
     try {
       const board = await api.board(slug);
       if (requestSequences.current[slug] !== sequence) return;
@@ -180,9 +186,14 @@ function useWorkspace(api: NagareApi | null) {
         ...current,
         [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, board, false),
       }));
-      setError(null);
+      setBoardReads((current) => current[slug]?.received && !current[slug].error
+        ? current : { ...current, [slug]: { received: true } });
     } catch (reason) {
-      if (requestSequences.current[slug] === sequence) setError(errorMessage(reason));
+      if (requestSequences.current[slug] !== sequence) return;
+      setBoardReads((current) => ({
+        ...current,
+        [slug]: { received: current[slug]?.received ?? false, error: errorMessage(reason) },
+      }));
     }
   }, [api]);
 
@@ -232,7 +243,7 @@ function useWorkspace(api: NagareApi | null) {
   }, []);
 
   return {
-    projects, boards, archives, archiveLoading, loading, error, setError,
+    projects, boards, boardReads, archives, archiveLoading, loading, error, setError,
     loadProjects, loadBoard, loadArchive, loadAllBoards, invalidateMembershipReads,
     storeCreatedCard, storeUpdatedCard, storeLinkedCard,
   };
@@ -366,6 +377,13 @@ function Connecting() {
 
 function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess; onDisconnect: () => void; onInvalid: (message: string) => void }) {
   const [railOpen, setRailOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [narrowNavigation, setNarrowNavigation] = useState(() => window.matchMedia(NARROW_NAVIGATION).matches);
+  const navigationTrigger = useRef<HTMLButtonElement>(null);
+  const navigationClose = useRef<HTMLButtonElement>(null);
+  const previouslyModalNavigation = useRef(false);
+  const modalNavigation = drawerOpen && narrowNavigation;
+  const navigationExpanded = narrowNavigation ? modalNavigation : railOpen;
   const [route, setRoute] = useState(() => readWorkspaceRoute(window.location.pathname));
   const [cardReadError, setCardReadError] = useState<{ route: WorkspaceRoute; message: string } | null>(null);
   const [agentTokensProject, setAgentTokensProject] = useState<Project | null>(null);
@@ -398,8 +416,37 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
   const projectToolsTrigger = useRef<HTMLButtonElement | null>(null);
   viewRef.current = view;
 
+  useLayoutEffect(() => {
+    const narrow = window.matchMedia(NARROW_NAVIGATION);
+    const update = () => {
+      setNarrowNavigation(narrow.matches);
+      if (!narrow.matches) setDrawerOpen(false);
+    };
+    narrow.addEventListener("change", update);
+    update();
+    return () => narrow.removeEventListener("change", update);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (modalNavigation) navigationClose.current?.focus({ preventScroll: true });
+    else if (previouslyModalNavigation.current) navigationTrigger.current?.focus({ preventScroll: true });
+    previouslyModalNavigation.current = modalNavigation;
+  }, [modalNavigation]);
+
+  useEffect(() => {
+    if (!modalNavigation) return;
+    const dismiss = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setDrawerOpen(false);
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [modalNavigation]);
+
   const resetNavigationControls = useCallback(() => {
     setRailOpen(false);
+    setDrawerOpen(false);
     setAgentTokensProject(null);
     setProjectToolsProject(null);
   }, []);
@@ -466,6 +513,7 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
       }
       const resolved = { ...route, location: resolvedLocation };
       routeRef.current = resolved;
+      setDrawerOpen(false);
       setRoute(resolved);
     };
     if (storedLocation) { resolveLocation(storedLocation); return; }
@@ -593,6 +641,7 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
   if (!authenticated) return <Connecting />;
 
   const currentBoard = view.type === "board" ? workspace.boards[view.project] ?? EMPTY_BOARD : EMPTY_BOARD;
+  const currentBoardRead = view.type === "board" ? workspace.boardReads[view.project] ?? PENDING_BOARD : PENDING_BOARD;
   const currentArchive = view.type === "archive" ? workspace.archives[view.project] ?? EMPTY_BOARD : EMPTY_BOARD;
   const currentProject = workspace.projects.find((project) => project.slug === routeProject);
   const routeError = route.type === "missing" ? "This Nagare page could not be found."
@@ -603,10 +652,11 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
 
   return (
     <div className="app-shell" data-rail-open={railOpen || undefined}>
-      <a className="skip-link" href="#workspace">Skip to board</a>
-      <header className="topbar">
-        <button className="icon-button" aria-label={railOpen ? "Collapse navigation" : "Expand navigation"} aria-controls="nagare-navigation" aria-expanded={railOpen}
-          onClick={() => setRailOpen((open) => !open)}><MenuIcon /></button>
+      <a className="skip-link" href="#workspace" inert={modalNavigation}>Skip to board</a>
+      <header className="topbar" inert={modalNavigation}>
+        <button ref={navigationTrigger} className="icon-button" aria-label={navigationExpanded ? "Collapse navigation" : "Expand navigation"} aria-controls="nagare-navigation" aria-expanded={navigationExpanded}
+          aria-haspopup={narrowNavigation ? "dialog" : undefined}
+          onClick={() => narrowNavigation ? setDrawerOpen((open) => !open) : setRailOpen((open) => !open)}><MenuIcon /></button>
         <div className="brand"><Logo size={26} /><strong>Nagare</strong></div>
         <div className="topbar-context">
           {currentProject ? <><span className="context-divider" /> <span>{currentProject.name}</span></> : null}
@@ -630,39 +680,46 @@ function WorkspaceApp({ access, onDisconnect, onInvalid }: { access: BoardAccess
         </div>
       </header>
 
-      <nav id="nagare-navigation" className="project-rail" aria-label="Nagare navigation">
-        <button className={route.type === "needs" ? "rail-link active" : "rail-link"} onClick={() => navigate({ type: "needs" })} aria-label={openRequests ? `Needs you, ${openRequests} open requests` : "Needs you"} title="Needs you" aria-current={route.type === "needs" ? "page" : undefined}>
-          <AttentionIcon /><span>Needs you</span>
-          {openRequests > 0 && <span className="rail-count" aria-hidden="true">{openRequests}</span>}
-        </button>
-        <div className="rail-projects" aria-label="Projects">
-          {workspace.projects.map((project) => (
-            <a key={project.slug} href={boardHref(project.slug)} className={routeProject === project.slug ? "project-link active" : "project-link"} onClick={(event) => followWorkspaceLink(event, () => selectProject(project.slug))} aria-label={project.name} aria-current={routeProject === project.slug ? "location" : undefined} title={project.name}>
-              <span className="project-monogram">{project.name.slice(0, 1).toUpperCase()}</span><span>{project.name}</span>
-            </a>
-          ))}
-        </div>
-        <ProjectCreator api={api} onCreated={async (project) => { await workspace.loadProjects(); selectProject(project.slug); }} onError={(error) => workspace.setError(errorMessage(error))} />
-        <button className={view.type === "changelog" ? "rail-link active changelog-link" : "rail-link changelog-link"} onClick={() => navigate({ type: "changelog" })} aria-label="Changelog" title="Changelog">
-          <HistoryIcon /><span>Changelog</span>
-        </button>
-      </nav>
-      {railOpen && <button className="rail-scrim" aria-label="Close navigation" onClick={() => setRailOpen(false)} />}
+      <div id="nagare-navigation" className="project-navigation" role={modalNavigation ? "dialog" : undefined}
+        aria-modal={modalNavigation || undefined} aria-label={modalNavigation ? "Navigation" : undefined}>
+        <nav className="project-rail" aria-label="Nagare navigation">
+          <button ref={navigationClose} type="button" className="rail-close close-button" aria-label="Close navigation" onClick={() => setDrawerOpen(false)}>×</button>
+          <button className={route.type === "needs" ? "rail-link active" : "rail-link"} onClick={() => navigate({ type: "needs" })} aria-label={openRequests ? `Needs you, ${openRequests} open requests` : "Needs you"} title="Needs you" aria-current={route.type === "needs" ? "page" : undefined}>
+            <AttentionIcon /><span>Needs you</span>
+            {openRequests > 0 && <span className="rail-count" aria-hidden="true">{openRequests}</span>}
+          </button>
+          <div className="rail-projects" aria-label="Projects">
+            {workspace.projects.map((project) => (
+              <a key={project.slug} href={boardHref(project.slug)} className={routeProject === project.slug ? "project-link active" : "project-link"} onClick={(event) => followWorkspaceLink(event, () => selectProject(project.slug))} aria-label={project.name} aria-current={routeProject === project.slug ? "location" : undefined} title={project.name}>
+                <span className="project-monogram">{project.name.slice(0, 1).toUpperCase()}</span><span>{project.name}</span>
+              </a>
+            ))}
+          </div>
+          <ProjectCreator api={api} onCreated={async (project) => { await workspace.loadProjects(); selectProject(project.slug); }} />
+          <button className={view.type === "changelog" ? "rail-link active changelog-link" : "rail-link changelog-link"} onClick={() => navigate({ type: "changelog" })} aria-label="Changelog" title="Changelog">
+            <HistoryIcon /><span>Changelog</span>
+          </button>
+        </nav>
+        {modalNavigation && <div className="rail-scrim" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
+      </div>
 
-      <main id="workspace" className="workspace" tabIndex={-1}>
+      <main id="workspace" className="workspace" tabIndex={-1} inert={modalNavigation}>
         {workspace.error && <div className="error-banner" role="alert"><span>{workspace.error}</span><button onClick={() => workspace.setError(null)}>Dismiss</button></div>}
         {routeError && <section className="empty-state" role="status">
           <h1>{routeError}</h1>
           {currentProject && <a href={boardHref(currentProject.slug)} onClick={(event) => followWorkspaceLink(event, () => selectProject(currentProject.slug))}>Back to board</a>}
         </section>}
         {loadingCard && <div className="loading-state" role="status">Loading card…</div>}
-        {view.type === "needs" && !routeError && !loadingCard && <NeedsYou projects={workspace.projects} boards={workspace.boards} onOpen={(project, card) => openCard(project, card.id, "board")} />}
+        {view.type === "needs" && !routeError && !loadingCard && <NeedsYou projects={workspace.projects} boards={workspace.boards}
+          boardReads={workspace.boardReads} onRetry={(projects) => void workspace.loadAllBoards(projects)}
+          onOpen={(project, card) => openCard(project, card.id, "board")} />}
         {view.type === "changelog" && <Changelog />}
         {view.type === "board" && currentProject && (
           <BoardView
             api={api}
             project={currentProject}
             board={currentBoard}
+            boardRead={currentBoardRead}
             focusLane={view.lane}
             selectedCard={selectedCard}
             suspendCardModal={agentTokensProject !== null || projectToolsProject !== null}
@@ -736,34 +793,52 @@ function AppearanceControl() {
   );
 }
 
-function ProjectCreator({ api, onCreated, onError }: { api: NagareApi; onCreated: (project: Project) => void; onError: (error: unknown) => void }) {
+function ProjectCreator({ api, onCreated }: { api: NagareApi; onCreated: (project: Project) => void }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    setError(null);
     try {
       const project = await api.createProject({ name: name.trim(), slug: slug.trim() });
       setName(""); setSlug(""); setOpen(false); onCreated(project);
-    } catch (error) {
-      onError(error);
+    } catch (reason) {
+      setError(errorMessage(reason));
     }
   };
   return open ? (
     <form className="rail-create-form" onSubmit={(event) => void submit(event)}>
-      <label>Name<input value={name} onChange={(event) => { setName(event.currentTarget.value); if (!slug) setSlug(event.currentTarget.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")); }} required /></label>
+      <label>Name<input autoFocus value={name} onChange={(event) => { setName(event.currentTarget.value); if (!slug) setSlug(event.currentTarget.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")); }} required /></label>
       <label>Slug<input value={slug} onChange={(event) => setSlug(event.currentTarget.value)} pattern="[a-z0-9-]+" required /></label>
-      <div><button type="submit">Create</button><button type="button" onClick={() => setOpen(false)}>Cancel</button></div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div><button type="submit">Create</button><button type="button" onClick={() => { setError(null); setOpen(false); }}>Cancel</button></div>
     </form>
   ) : <button className="rail-link new-project" onClick={() => setOpen(true)} aria-label="New project" title="New project"><PlusIcon /><span>New project</span></button>;
 }
 
-function NeedsYou({ projects, boards, onOpen }: { projects: Project[]; boards: Record<string, Board>; onOpen: (project: string, card: Card) => void }) {
+function NeedsYou({ projects, boards, boardReads, onRetry, onOpen }: {
+  projects: Project[]; boards: Record<string, Board>; boardReads: Record<string, BoardRead>;
+  onRetry: (projects: Project[]) => void; onOpen: (project: string, card: Card) => void;
+}) {
   const cards = projects.flatMap((project) => (boards[project.slug]?.cards ?? []).filter((card) => card.attention).map((card) => ({ project, card })));
+  const failedBoards = projects.filter((project) => boardReads[project.slug]?.error);
+  const retryableBoards = failedBoards.filter((project) => !boardReads[project.slug]?.retrying);
+  const loading = projects.some((project) => !boardReads[project.slug]?.received && !boardReads[project.slug]?.error);
   return (
     <section className="needs-view">
       <header className="page-heading"><div><h1>Needs you</h1><p>Questions and blockers across every project.</p></div><span className="heading-count">{cards.length}</span></header>
-      {cards.length === 0 ? <div className="empty-state"><AttentionIcon /><h2>The current is clear</h2><p>No work is waiting for your attention.</p></div> : (
+      {failedBoards.length > 0 && <div className="error-banner">
+        <span role="alert">Could not load every board. Some questions may be missing.</span>
+        <button type="button" aria-disabled={retryableBoards.length === 0} onClick={() => {
+          if (retryableBoards.length > 0) onRetry(retryableBoards);
+        }}>Retry failed boards</button>
+      </div>}
+      {loading && <p className="loading-state" role="status">Loading questions and blockers…</p>}
+      {cards.length === 0 && !loading && failedBoards.length === 0 &&
+        <div className="empty-state"><AttentionIcon /><h2>The current is clear</h2><p>No work is waiting for your attention.</p></div>}
+      {cards.length > 0 && (
         <div className="attention-list">
           {cards.map(({ project, card }) => (
             <article key={`${project.slug}-${card.id}`} className={card.attention?.blocking ? "attention-item blocking" : "attention-item"}>
@@ -779,9 +854,9 @@ function NeedsYou({ projects, boards, onOpen }: { projects: Project[]; boards: R
   );
 }
 
-function BoardView({ api, project, board, focusLane, selectedCard, suspendCardModal, onSelect, onCloseDetails, onOpenLane, onShowAllLanes,
+function BoardView({ api, project, board, boardRead, focusLane, selectedCard, suspendCardModal, onSelect, onCloseDetails, onOpenLane, onShowAllLanes,
   onOpenArchive, onOpenTools, onImportCommitted, onCardAdded, onCardUpdated, onCardArchived, onError }: {
-  api: NagareApi; project: Project; board: Board; focusLane?: string; selectedCard: Card | null; suspendCardModal: boolean;
+  api: NagareApi; project: Project; board: Board; boardRead: BoardRead; focusLane?: string; selectedCard: Card | null; suspendCardModal: boolean;
   onSelect: (card: Card) => void; onCloseDetails: () => void; onOpenLane: (lane: string) => void; onShowAllLanes: () => void;
   onOpenArchive: () => void; onOpenTools: (trigger: HTMLButtonElement) => void; onImportCommitted: () => Promise<void>;
   onCardAdded: (card: Card) => void; onCardUpdated: (card: Card) => void; onCardArchived: (card: Card) => void; onError: (error: unknown) => void;
@@ -909,6 +984,15 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
   };
   return (
     <section ref={layout} className={selectedCard ? "board-layout details-open" : "board-layout"}>
+      {!boardRead.received ? <div className="loading-state">
+        <h1>{project.name}</h1>
+        {boardRead.error ? <>
+          <p role="alert">Could not load this board. {boardRead.error}</p>
+          <button type="button" aria-disabled={boardRead.retrying} onClick={() => {
+            if (!boardRead.retrying) void onImportCommitted();
+          }}>Retry loading board</button>
+        </> : <p role="status">Loading board…</p>}
+      </div> : (
       <div className="board-main">
         <BoardToolbar projectName={project.name} cardCount={cardCount} laneCount={lanes.length}
           search={{ panelId: searchId, expanded: search.open, count: filterCount, trigger: searchTrigger,
@@ -930,6 +1014,12 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
           onExport={() => void downloadExport()} exportBusy={exportBusy}
           archiveHref={archiveHref(project.slug)} onOpenArchive={onOpenArchive} />
         <div className="board-inline-tools">
+          {boardRead.error && <div className="error-banner">
+            <span role="alert">Could not refresh this board. {boardRead.error}</span>
+            <button type="button" aria-disabled={boardRead.retrying} onClick={() => {
+              if (!boardRead.retrying) void onImportCommitted();
+            }}>Retry refresh</button>
+          </div>}
           <div id={searchId} hidden={!search.open} onKeyDown={(event) => {
             if (event.key !== "Escape" || event.defaultPrevented) return;
             event.preventDefault();
@@ -955,6 +1045,7 @@ function BoardView({ api, project, board, focusLane, selectedCard, suspendCardMo
             else cardTriggers.current.delete(card.id);
           }} />} />
       </div>
+      )}
       {selectedCard && <CardDetails key={`${project.slug}:${selectedCard.id}`} api={api} project={project.slug} card={selectedCard} board={board} suspendModal={suspendCardModal}
         feedbackMoveRequested={feedbackMove?.project === project.slug && feedbackMove.cardId === selectedCard.id} onFeedbackMovePrepared={clearFeedbackMove}
         onOpenCard={onSelect} onUpdated={onCardUpdated} onBoardChanged={onImportCommitted} onArchived={(card) => {

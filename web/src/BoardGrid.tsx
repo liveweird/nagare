@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BoardCardMotion } from "./BoardCardMotion";
 import { useColumnColors } from "./columnColors";
 import { ChevronIcon } from "./icons";
@@ -37,11 +37,34 @@ export function BoardGrid({ projectName, projectSlug, cards, matchingCards, lane
   const [collapsedStatuses, setCollapsedStatuses] = useState(new Set(COLLAPSIBLE_STATUSES));
   const [collapsedLanes, setCollapsedLanes] = useState(new Set<string>());
   const [collapsedPiles, setCollapsedPiles] = useState(new Set<string>());
-  const [narrowStatus, setNarrowStatus] = useState<Status>("ready");
+  const [narrowStatus, setNarrowStatus] = useState<Status>();
+  const [singleColumn, setSingleColumn] = useState(false);
+  const frame = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLDivElement>(null);
+  const headings = useRef<HTMLDivElement>(null);
   const [previousSelection, setPreviousSelection] = useState<Pick<Card, "id" | "status" | "lane">>();
   const drag = useBoardDrag(cards, onMoveCard, onReorderCard);
   const columnColors = useColumnColors(projectSlug);
   const prefix = useId();
+  useLayoutEffect(() => {
+    const frameElement = frame.current;
+    const pickerElement = picker.current;
+    const headingElement = headings.current;
+    const scrollport = headingElement?.closest<HTMLElement>(".board-scroll");
+    if (!frameElement || !pickerElement || !headingElement || !scrollport) return;
+
+    const measure = () => {
+      // The container query that reveals the picker also switches the board to one column.
+      setSingleColumn(pickerElement.offsetWidth > 0);
+      scrollport.style.setProperty("--board-heading-height", `${headingElement.getBoundingClientRect().height}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frameElement);
+    observer.observe(headingElement);
+    return () => observer.disconnect();
+  }, [projectSlug]);
+
   const grouped = groupByLane || focusLane !== undefined;
   const filtered = matchingCards !== undefined;
   const displayCards = matchingCards ?? cards;
@@ -96,19 +119,23 @@ export function BoardGrid({ projectName, projectSlug, cards, matchingCards, lane
     : matchingLanes ? lanes.filter((lane) => matchingLanes.has(lane))
     : lanes.length > 0 ? lanes : ["General"];
   const rows = grouped ? groupedLanes : [null];
-  const activeNarrowStatus = filtered && !columns.has(narrowStatus) ? STATUSES.find((status) => columns.has(status)) ?? narrowStatus : narrowStatus;
+  const preferredStatus = narrowStatus ?? "ready";
+  const activeNarrowStatus = (narrowStatus === undefined || filtered) && !columns.has(preferredStatus)
+    ? STATUSES.find((status) => columns.has(status)) ?? preferredStatus
+    : preferredStatus;
   const canCollapseStatus = (status: Status) => COLLAPSIBLE_STATUSES.has(status) && (!filtered || !columns.has(status));
-  const isStatusCollapsed = (status: Status) => canCollapseStatus(status) && collapsedStatuses.has(status);
+  const isStatusCollapsed = (status: Status) => canCollapseStatus(status) && collapsedStatuses.has(status)
+    && !(singleColumn && activeNarrowStatus === status);
   const count = (status: Status) => Array.from(columns.get(status)?.values() ?? [])
     .reduce((total, pile) => total + pile.length, 0);
   const toggleStatus = (status: Status) => {
-    if (status === narrowStatus && !collapsedStatuses.has(status)) setNarrowStatus("ready");
+    if (status === narrowStatus && !collapsedStatuses.has(status)) setNarrowStatus(undefined);
     setCollapsedStatuses((previous) => toggled(previous, status));
   };
 
   return (
-    <div className="board-grid-frame">
-      <div className="board-status-picker">
+    <div className="board-grid-frame" ref={frame}>
+      <div className="board-status-picker" ref={picker}>
         <label htmlFor={`${prefix}-visible-status`}>Status</label>
         <select id={`${prefix}-visible-status`} value={activeNarrowStatus} onChange={(event) => {
           const status = event.currentTarget.value as Status;
@@ -128,8 +155,22 @@ export function BoardGrid({ projectName, projectSlug, cards, matchingCards, lane
           data-lines={showLines || undefined}
           data-hold-collapsed={isStatusCollapsed("on_hold") || undefined}
           data-done-collapsed={isStatusCollapsed("done") || undefined}
+          onFocus={(event) => {
+            const target = event.target;
+            const header = headings.current;
+            const scrollport = header?.closest<HTMLElement>(".board-scroll");
+            if (!header || !scrollport || header.contains(target) || !target.matches(":focus-visible")) return;
+            requestAnimationFrame(() => {
+              if (target.ownerDocument.activeElement !== target) return;
+              // Some engines skip native focus scrolling when a sticky header covers the target.
+              const sticky = header.getBoundingClientRect();
+              const focused = target.getBoundingClientRect();
+              const overlap = sticky.bottom + 4 - focused.top;
+              if (focused.bottom > sticky.top && overlap > 0) scrollport.scrollTop -= overlap;
+            });
+          }}
         >
-          <div className="swimlane-headings">
+          <div className="swimlane-headings" ref={headings}>
             {STATUSES.map((status) => {
               const collapsed = isStatusCollapsed(status);
               return (
@@ -150,16 +191,21 @@ export function BoardGrid({ projectName, projectSlug, cards, matchingCards, lane
               );
             })}
           </div>
+          {!columns.has(activeNarrowStatus) && <p className="board-empty-status">
+            {filtered ? "No cards match the current filters." : `No cards in ${STATUS_LABEL[activeNarrowStatus]}.`}
+          </p>}
           {rows.map((lane, index) => {
             const laneKey = lane === null ? undefined : laneStateKey(lane);
             const expanded = filtered || laneKey === undefined || !collapsedLanes.has(laneKey);
-            const laneCount = lane === null ? 0 : visibleCards.filter((card) => card.lane === lane).length;
+            const narrowLaneCount = columns.get(activeNarrowStatus)?.get(lane)?.length ?? 0;
+            const laneCount = singleColumn ? narrowLaneCount : visibleCards.filter((card) => card.lane === lane).length;
             const labelId = lane === null ? undefined : `${prefix}-lane-${index}`;
             return (
-              <section className="swimlane" key={lane === null ? "ungrouped" : `lane:${lane}`} aria-labelledby={labelId}>
+              <section className="swimlane" key={lane === null ? "ungrouped" : `lane:${lane}`} aria-labelledby={labelId}
+                data-empty-in-status={narrowLaneCount === 0 || undefined}>
                 {lane !== null && laneKey !== undefined && <header className="swimlane-label">
                   <div className="swimlane-heading">
-                    {!filtered && <button type="button" aria-label={`${lane} ${laneCount}`} aria-expanded={expanded}
+                    {!filtered && <button type="button" aria-labelledby={labelId} aria-expanded={expanded}
                       onClick={() => setCollapsedLanes((previous) => toggled(previous, laneKey))}>
                       <ChevronIcon />
                     </button>}

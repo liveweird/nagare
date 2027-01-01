@@ -132,6 +132,7 @@ button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: wait; }
 .appearance-control { margin-top: 8px; }
 .appearance-control select { margin-top: 1px; }
 
+.project-navigation { display: contents; }
 .project-rail { grid-row: 2; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 8px 7px; min-height: 0; z-index: 20; }
 .rail-projects { display: grid; gap: 4px; margin-top: 8px; overflow-y: auto; scrollbar-width: thin; }
 .rail-link, .project-link { position: relative; width: 100%; border: 0; background: transparent; min-height: max(42px, var(--target-size)); padding: 8px; display: flex; align-items: center; gap: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; }
@@ -147,7 +148,7 @@ button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: wait; }
 .changelog-link { margin-top: auto; border-top: 1px solid var(--border); border-radius: 0; }
 .rail-create-form { position: fixed; left: 70px; bottom: 56px; width: 260px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: grid; gap: 10px; box-shadow: var(--shadow-lg); }
 .rail-create-form div { display: flex; gap: 6px; }
-.rail-scrim { display: none; }
+.rail-close, .rail-scrim { display: none; }
 
 @media (min-width: 681px) {
   .app-shell[data-rail-open] { --rail-width: 188px; }
@@ -526,11 +527,14 @@ button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: wait; }
 @media (max-width: 680px) {
   .app-shell { grid-template-columns: 1fr; }
   .topbar { padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right)); }
+  .project-navigation { display: block; position: fixed; inset: 0; z-index: 60; visibility: hidden; }
+  .project-navigation[aria-modal="true"] { visibility: visible; }
   .project-rail { position: fixed; inset: var(--header-height) auto 0 0; width: min(280px, 86vw); translate: -105% 0; visibility: hidden; transition: translate 160ms ease; box-shadow: var(--shadow-lg); }
-  .app-shell[data-rail-open] .project-rail { translate: 0; visibility: visible; }
+  .project-navigation[aria-modal="true"] .project-rail { translate: 0; visibility: visible; }
+  .rail-close { display: block; align-self: flex-end; }
   .rail-link > span:not(.rail-count), .project-link > span:last-child { display: inline; overflow: hidden; text-overflow: ellipsis; }
   .rail-create-form { left: 12px; bottom: 56px; width: min(256px, calc(100vw - 24px)); }
-  .rail-scrim { display: block; position: fixed; z-index: 15; inset: var(--header-height) 0 0; border: 0; border-radius: 0; background: rgb(5 18 24 / 42%); }
+  .rail-scrim { display: block; position: fixed; z-index: 15; inset: 0; background: rgb(5 18 24 / 42%); }
   .workspace { grid-area: 2 / 1; }
   .topbar-context { display: none; }
   .account-menu summary span { display: none; }

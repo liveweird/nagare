@@ -155,9 +155,11 @@ If your client lacks [MCP Events support](https://modelcontextprotocol.io/extens
 
 ## Development
 
-- `make check` builds and tests the Blood backend, UI, and gateway, then exercises the API contract, MCP, browser workflows, and persistence in an isolated Compose project.
+- `make check` runs the agent launcher, Blood, gateway, and UI checks inside containers. It exercises the API contract, MCP, browser workflows, persistence, and database outage recovery in an isolated Compose project.
 - `make logs` shows the local stack logs.
 - The [OpenAPI contract](openapi/nagare.yaml) describes the HTTP interface. See the [workflow notes](docs/workflow.md) for pilot boundaries and live updates.
+
+Merge via a pull request against `master`. GitHub requires the Quality gate job named `check` to pass with the pull request up to date before merging.
 
 `make check` normally lets Docker choose the isolated stack's network subnets. If those address pools are exhausted, choose two unused subnets and set `NAGARE_CHECK_LOCAL_SUBNET` and `NAGARE_CHECK_PRIVATE_SUBNET` together.
 

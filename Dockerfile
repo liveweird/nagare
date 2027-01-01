@@ -56,7 +56,7 @@ COPY edge/ ./
 COPY openapi/ /src/openapi/
 
 FROM edge-deps AS edge-check
-RUN npm test && npm run build
+RUN npm run check && npm test && npm run build
 
 FROM edge-deps AS edge-build
 RUN npm run build && npm prune --omit=dev
@@ -71,6 +71,12 @@ COPY --from=web-build /src/web/dist /app/web
 USER node
 EXPOSE 8080
 CMD ["npm", "start"]
+
+FROM python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e AS launcher-check
+WORKDIR /app/scripts
+COPY scripts/agent-run.py scripts/test_agent_run.py ./
+USER 10001:10001
+RUN --network=none python3 -B test_agent_run.py
 
 FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199 AS integration
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false

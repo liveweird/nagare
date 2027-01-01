@@ -14,12 +14,15 @@ if [ "${NAGARE_CHECK_LOCAL_SUBNET+x}" = x ] || [ "${NAGARE_CHECK_PRIVATE_SUBNET+
     export NAGARE_CHECK_LOCAL_SUBNET NAGARE_CHECK_PRIVATE_SUBNET
 fi
 
-for target in blood-check edge-check web-check; do
+for target in launcher-check blood-check edge-check web-check; do
     docker build --target "$target" .
 done
 
 env_file=$(mktemp)
 isolated_project="nagare-check-$$"
+
+# Compose gives shell variables precedence over the test fixture file.
+unset NAGARE_OWNER_TOKEN NAGARE_AGENT_TOKEN NAGARE_PG_PASSWORD NAGARE_AGENT_PROJECT
 
 compose() {
     if [ "$use_network_override" = true ]; then
@@ -57,3 +60,9 @@ NAGARE_TEST_BROWSER_TICKET="$browser_ticket" NAGARE_TEST_WEBKIT_TICKET="$webkit_
 unset browser_ticket webkit_ticket
 compose up --force-recreate --wait --wait-timeout 90 db api gateway
 compose run --no-deps --rm check npm run test:persistence
+
+# Check whether the running API notices and recovers from a database outage.
+compose stop db
+compose run --no-deps --rm check node readiness.mjs unavailable
+compose start --wait --wait-timeout 30 db
+compose run --no-deps --rm check node readiness.mjs ready

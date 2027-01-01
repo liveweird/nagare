@@ -134,7 +134,13 @@ priv struct ResolveRequest {
     @std.Json(rename: "expectedVersion") expected_version: i64,
 }
 
-pub fn healthz() -> http.Response { http.Response.json(200, HealthResponse { status: "ok" }) }
+pub fn healthz() -> http.Response needs { sql.Db } {
+    let readiness: Result<bool, sql.Error> = try sql"SELECT TRUE".scalar<bool>()
+    match readiness {
+        .Ok(true) => http.Response.json(200, HealthResponse { status: "ok" }),
+        _ => http.problem(503, "The Nagare API is not ready"),
+    }
+}
 
 pub fn get_session(principal: Principal) -> http.Response {
     http.Response.json(200, SessionResponse { actor: actor_name(principal.actor), project: principal.project.clone() })
