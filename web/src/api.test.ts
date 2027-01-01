@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, NagareApi } from "./api";
-import { mergeExistingCard, mergeLocalCard, orderedBoardLanes, reconcileBoard } from "./App";
+import { mergeExistingCard, mergeLocalCard, orderedBoardLanes, reconcileBoard } from "./boardSnapshot";
 import { compactAge } from "./time";
 import { activityKindLabel } from "./ProjectTools";
 import type { Card } from "./types";
@@ -32,6 +32,15 @@ describe("NagareApi", () => {
   it("surfaces problem detail errors", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ type: "urn:nagare:problem:stale-card", detail: "This card changed" }), { status: 409 })));
     await expect(new NagareApi("owner-secret").moveCard("aleph", card, "done")).rejects.toEqual(new ApiError("This card changed", 409, "urn:nagare:problem:stale-card"));
+  });
+
+  it("reads Retry-After when the event stream is at capacity", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Too many streams" }), {
+      status: 429, headers: { "Retry-After": "5" },
+    })));
+    await expect(new NagareApi("owner-secret").listenForEvents(new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      status: 429, retryAfterMs: 5_000,
+    });
   });
 
   it("replaces card details against the editor's original version", async () => {
@@ -72,18 +81,14 @@ describe("NagareApi", () => {
     }));
   });
 
-  it("encodes project browsing filters and optimistic lane revisions", async () => {
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ cards: [], nextBefore: null }))
-      .mockResolvedValueOnce(jsonResponse({ lanes: ["One", "Two"], revision: "r2" }));
+  it("encodes the project path and optimistic lane revision", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(jsonResponse({ lanes: ["One", "Two"], revision: "r2" }));
     vi.stubGlobal("fetch", fetch);
     const api = new NagareApi("owner-secret");
 
-    await api.searchCards("a/b", { q: "ship now", status: "ready", lane: "Release / QA", limit: 30 });
     await api.reorderLane("a/b", { lane: "Two", beforeLane: "One", expectedRevision: "r1" });
 
-    expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/projects/a%2Fb/cards?q=ship+now&status=ready&lane=Release+%2F+QA&limit=30", expect.anything());
-    expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/projects/a%2Fb/lanes/reorder", expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith("/api/v1/projects/a%2Fb/lanes/reorder", expect.objectContaining({
       method: "POST", body: JSON.stringify({ lane: "Two", beforeLane: "One", expectedRevision: "r1" }),
     }));
   });
@@ -215,21 +220,6 @@ describe("NagareApi", () => {
 });
 
 describe("board reconciliation", () => {
-  it("keeps newer local writes while accepting equal-version rank changes", () => {
-    const localNewer = { ...card, id: "local-newer", version: 5, rank: 1 };
-    const equalVersion = { ...card, id: "equal", version: 3, rank: 1 };
-    const localOnly = { ...card, id: "local-only", version: 1 };
-    const refreshed = reconcileBoard(
-      { cards: [localNewer, equalVersion, localOnly] },
-      { cards: [{ ...localNewer, version: 4, rank: 20 }, { ...equalVersion, rank: 9 }] },
-      true,
-    );
-
-    expect(refreshed.cards.find((item) => item.id === "local-newer")).toEqual(localNewer);
-    expect(refreshed.cards.find((item) => item.id === "equal")?.rank).toBe(9);
-    expect(refreshed.cards.find((item) => item.id === "local-only")).toEqual(localOnly);
-  });
-
   it("does not let a delayed mutation response replace an equal or newer snapshot", () => {
     const snapshot = { ...card, version: 4, rank: 7 };
 
@@ -245,7 +235,7 @@ describe("board reconciliation", () => {
     expect(mergeLocalCard({ cards: [cached] }, delayedComment).cards[0]).toMatchObject({
       rank: 2, commentCount: 6, updatedAt: "2026-12-28T07:00:00Z",
     });
-    expect(reconcileBoard({ cards: [cached] }, { cards: [snapshot] }, false).cards[0]).toMatchObject({
+    expect(reconcileBoard({ cards: [cached] }, { cards: [snapshot] }).cards[0]).toMatchObject({
       rank: 8, commentCount: 5, updatedAt: "2026-12-28T06:00:00Z",
     });
   });
@@ -256,7 +246,7 @@ describe("board reconciliation", () => {
   });
 
   it("keeps the server lane order on board snapshots", () => {
-    expect(reconcileBoard({ cards: [card], lanes: ["Old"] }, { cards: [card], lanes: ["Release", "General"] }, false).lanes)
+    expect(reconcileBoard({ cards: [card], lanes: ["Old"] }, { cards: [card], lanes: ["Release", "General"] }).lanes)
       .toEqual(["Release", "General"]);
   });
 

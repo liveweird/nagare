@@ -2,11 +2,11 @@ namespace nagare_api
 
 pub fn authenticate(req: http.Request, owner_token: str, agent_token: str, agent_project: str) -> Option<Principal> needs { sql.Db } fails { sql.Error } {
     let .Some(token) = req.bearer() else { return .None }
-    if token_matches(token, owner_token) { return .Some(Principal { actor: .Owner, project: .None }) }
-    if token_matches(token, agent_token) { return .Some(Principal { actor: .Agent, project: .Some(agent_project.clone()) }) }
+    if token_matches(token, owner_token) { return .Some(Principal { actor: .Owner, project: .None, agent_token_id: .None }) }
+    if token_matches(token, agent_token) { return .Some(Principal { actor: .Agent, project: .Some(agent_project.clone()), agent_token_id: .None }) }
     let .Some(digest) = minted_token_digest(token) else { return .None }
     let .Some(row) = agent_principal_for_digest(digest)? else { return .None }
-    return .Some(Principal { actor: .Agent, project: .Some(row.project.clone()) })
+    return .Some(Principal { actor: .Agent, project: .Some(row.project.clone()), agent_token_id: .Some(row.id) })
 }
 
 pub fn minted_token_digest(token: str) -> Option<str> {

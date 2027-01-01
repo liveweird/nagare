@@ -2,6 +2,7 @@ export const STATUSES = ["new", "accepted", "ready", "in_progress", "on_hold", "
 
 export type Status = (typeof STATUSES)[number];
 export type Actor = "owner" | "agent";
+export type CardId = string;
 
 export interface Project {
   slug: string;
@@ -23,7 +24,7 @@ export interface Attention {
 }
 
 export interface CardReference {
-  id: string;
+  id: CardId;
   title: string;
   status: Status;
   archived: boolean;
@@ -61,7 +62,7 @@ export interface ClientTokenUsage extends TokenUsage {
 }
 
 export interface Card {
-  id: string;
+  id: CardId;
   externalId?: string | null;
   title: string;
   lane: string;
@@ -152,30 +153,13 @@ export interface ProjectOverview {
   activityCursor: string | null;
 }
 
-export interface CardSearchResult {
-  id: string;
-  title: string;
-  lane: string;
-  status: Status;
-  rank: number;
-  version: number;
-  needsAttention: boolean;
-  blocked: boolean;
-  commentCount: number;
-  updatedAt: string;
-}
-
-export interface CardsPage {
-  cards: CardSearchResult[];
-  nextBefore: string | null;
-}
-
 export interface ActivityEvent {
   id: string;
-  cardId: string | null;
+  cardId: CardId | null;
   title: string | null;
   kind: string;
   actor: Actor;
+  agentTokenId?: string | null;
   detail: string;
   createdAt: string;
   archived: boolean;

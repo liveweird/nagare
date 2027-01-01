@@ -1,4 +1,4 @@
-import type { ActivityPage, AgentToken, Board, Card, CardComment, CardStatusVisit, CardsPage, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
+import type { ActivityPage, AgentToken, Board, Card, CardComment, CardId, CardStatusVisit, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
 
 interface ProblemDetails {
   detail?: string;
@@ -13,8 +13,20 @@ export type BoardEvent =
 
 const MAX_EVENT_BUFFER = 64 * 1024;
 const BROWSER_SESSION_PATH = "/api/v1/browser-session";
+const BROWSER_PROOF_HEADER = "X-Nagare-Browser";
+const BROWSER_SESSION_READY = 204;
 
-export type BoardAccess = string | { browserProof: string };
+export interface BrowserSessionWire {
+  path: typeof BROWSER_SESSION_PATH;
+  proofHeaders: Record<typeof BROWSER_PROOF_HEADER, string>;
+  ticketBody: { ticket: string };
+  successStatus: typeof BROWSER_SESSION_READY;
+}
+
+type BrowserProof = BrowserSessionWire["proofHeaders"][typeof BROWSER_PROOF_HEADER];
+type BrowserTicketBody = BrowserSessionWire["ticketBody"];
+
+export type BoardAccess = string | { browserProof: BrowserProof };
 
 function authorizedFetch(access: BoardAccess, path: string, init?: RequestInit): Promise<Response> {
   const bearer = typeof access === "string";
@@ -25,28 +37,28 @@ function authorizedFetch(access: BoardAccess, path: string, init?: RequestInit):
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
-      ...(bearer ? { Authorization: `Bearer ${access}` } : { "X-Nagare-Browser": access.browserProof }),
+      ...(bearer ? { Authorization: `Bearer ${access}` } : { [BROWSER_PROOF_HEADER]: access.browserProof }),
     },
   });
 }
 
-export async function connectBrowserSession(browserProof: string, ticket?: string): Promise<boolean> {
+export async function connectBrowserSession(browserProof: BrowserProof, ticket?: BrowserTicketBody["ticket"]): Promise<boolean> {
   const response = await authorizedFetch({ browserProof }, BROWSER_SESSION_PATH, {
-    ...(ticket === undefined ? { method: "GET" } : { method: "POST", body: JSON.stringify({ ticket }) }),
+    ...(ticket === undefined ? { method: "GET" } : { method: "POST", body: JSON.stringify({ ticket } satisfies BrowserTicketBody) }),
     signal: AbortSignal.timeout(10_000),
   });
-  return response.status === 204;
+  return response.status === BROWSER_SESSION_READY;
 }
 
-export async function disconnectBrowserSession(browserProof: string): Promise<void> {
+export async function disconnectBrowserSession(browserProof: BrowserProof): Promise<void> {
   const response = await authorizedFetch({ browserProof }, BROWSER_SESSION_PATH, {
     method: "DELETE", signal: AbortSignal.timeout(10_000),
   });
-  if (response.status !== 204) throw await apiError(response);
+  if (response.status !== BROWSER_SESSION_READY) throw await apiError(response);
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly type?: string) {
+  constructor(message: string, readonly status: number, readonly type?: string, readonly retryAfterMs?: number) {
     super(message);
   }
 }
@@ -60,8 +72,8 @@ export class NagareApi {
     return response.json() as Promise<T>;
   }
 
-  async listProjects(): Promise<Project[]> {
-    return (await this.request<{ projects: Project[] }>("/api/v1/projects")).projects;
+  async listProjects(signal?: AbortSignal): Promise<Project[]> {
+    return (await this.request<{ projects: Project[] }>("/api/v1/projects", { signal })).projects;
   }
 
   async listenForEvents(signal: AbortSignal, receive: (event: BoardEvent) => void | Promise<void>): Promise<void> {
@@ -126,19 +138,19 @@ export class NagareApi {
     });
   }
 
-  board(project: string): Promise<Board> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/board`);
+  board(project: string, signal?: AbortSignal): Promise<Board> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/board`, { signal });
   }
 
-  archive(project: string): Promise<Board> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`);
+  archive(project: string, signal?: AbortSignal): Promise<Board> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/archive`, { signal });
   }
 
-  getCard(project: string, cardId: string, signal?: AbortSignal): Promise<Card> {
+  getCard(project: string, cardId: CardId, signal?: AbortSignal): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}`, { signal });
   }
 
-  cardStatusHistory(project: string, cardId: string, signal?: AbortSignal): Promise<{ visits: CardStatusVisit[] }> {
+  cardStatusHistory(project: string, cardId: CardId, signal?: AbortSignal): Promise<{ visits: CardStatusVisit[] }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/status-history`, { signal });
   }
 
@@ -146,7 +158,7 @@ export class NagareApi {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/export`);
   }
 
-  importStructured(project: string, input: { requestId: string; cards: StructuredImportCard[] }): Promise<{ requestId: string; cardIds: string[] }> {
+  importStructured(project: string, input: { requestId: string; cards: StructuredImportCard[] }): Promise<{ requestId: string; cardIds: CardId[] }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/imports/structured`, {
       method: "POST", body: JSON.stringify(input),
     });
@@ -163,57 +175,50 @@ export class NagareApi {
     });
   }
 
-  importMarkdown(project: string, input: { source: string; expectedCandidates: ImportCandidate[]; requestId: string }): Promise<{ requestId: string; cardIds: string[] }> {
+  importMarkdown(project: string, input: { source: string; expectedCandidates: ImportCandidate[]; requestId: string }): Promise<{ requestId: string; cardIds: CardId[] }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/imports/markdown`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  updateCardDetails(project: string, cardId: string, input: { expectedVersion: number; title?: string; lane?: string; description?: string; tags?: string[]; focused?: boolean }): Promise<Card> {
+  updateCardDetails(project: string, cardId: CardId, input: { expectedVersion: number; title?: string; lane?: string; description?: string; tags?: string[]; focused?: boolean }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/details`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  changeRelationship(project: string, cardId: string, input: { expectedVersion: number; action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId?: string; blocking?: boolean }): Promise<Card> {
+  changeRelationship(project: string, cardId: CardId, input: { expectedVersion: number; action: "set_parent" | "clear_parent" | "add_prerequisite" | "remove_prerequisite"; relatedCardId?: CardId; blocking?: boolean }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/relationships`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  changeChecklist(project: string, cardId: string, input: { expectedVersion: number; action: "add" | "rename" | "set_checked" | "remove"; itemId?: string; text?: string; checked?: boolean }): Promise<Card> {
+  changeChecklist(project: string, cardId: CardId, input: { expectedVersion: number; action: "add" | "rename" | "set_checked" | "remove"; itemId?: string; text?: string; checked?: boolean }): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/checklist`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  mergeCard(project: string, cardId: string, input: { expectedVersion: number; sourceCardId: string; sourceExpectedVersion: number; description?: string; tags?: string[] }): Promise<{ card: Card; source: Card }> {
+  mergeCard(project: string, cardId: CardId, input: { expectedVersion: number; sourceCardId: CardId; sourceExpectedVersion: number; description?: string; tags?: string[] }): Promise<{ card: Card; source: Card }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/merge`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  splitCard(project: string, cardId: string, input: { expectedVersion: number; remainingDescription?: string; cards: { title: string; lane?: string; description?: string; tags?: string[] }[] }): Promise<{ card: Card; children: Card[] }> {
+  splitCard(project: string, cardId: CardId, input: { expectedVersion: number; remainingDescription?: string; cards: { title: string; lane?: string; description?: string; tags?: string[] }[] }): Promise<{ card: Card; children: Card[] }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/split`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  overview(project: string): Promise<ProjectOverview> {
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/overview`);
-  }
-
-  searchCards(project: string, filters: { q?: string; status?: Status; lane?: string; tag?: string; before?: string; limit?: number }): Promise<CardsPage> {
-    const query = new URLSearchParams();
-    for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== "") query.set(key, String(value));
-    const suffix = query.size ? `?${query}` : "";
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards${suffix}`);
+  overview(project: string, init?: Pick<RequestInit, "signal" | "priority">): Promise<ProjectOverview> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/overview`, init);
   }
 
   activity(project: string, filters: { after?: string; before?: string; limit?: number } = {}): Promise<ActivityPage> {
@@ -235,16 +240,16 @@ export class NagareApi {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/lanes/merge`, { method: "POST", body: JSON.stringify(input) });
   }
 
-  splitLane(project: string, input: { source: string; lane: string; cardIds: string[]; expectedRevision: string }): Promise<LanesState> {
+  splitLane(project: string, input: { source: string; lane: string; cardIds: CardId[]; expectedRevision: string }): Promise<LanesState> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/lanes/split`, { method: "POST", body: JSON.stringify(input) });
   }
 
-  comments(project: string, cardId: string, before?: string): Promise<CommentsPage> {
+  comments(project: string, cardId: CardId, before?: string): Promise<CommentsPage> {
     const path = `/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/comments`;
     return this.request(before ? `${path}?before=${encodeURIComponent(before)}` : path);
   }
 
-  addComment(project: string, cardId: string, body: string, requestId: string): Promise<{ comment: CardComment; card: Card }> {
+  addComment(project: string, cardId: CardId, body: string, requestId: string): Promise<{ comment: CardComment; card: Card }> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(cardId)}/comments`, {
       method: "POST",
       body: JSON.stringify({ body, requestId }),
@@ -265,14 +270,14 @@ export class NagareApi {
     });
   }
 
-  moveCard(project: string, card: Card, status: Status, beforeCardId?: string, feedback?: string): Promise<Card> {
+  moveCard(project: string, card: Card, status: Status, beforeCardId?: CardId, feedback?: string): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/move`, {
       method: "POST",
       body: JSON.stringify({ status, expectedVersion: card.version, ...(beforeCardId ? { beforeCardId } : {}), ...(feedback ? { feedback } : {}) }),
     });
   }
 
-  reorderCard(project: string, card: Card, beforeCardId?: string): Promise<Card> {
+  reorderCard(project: string, card: Card, beforeCardId?: CardId): Promise<Card> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards/${encodeURIComponent(card.id)}/reorder`, {
       method: "POST",
       body: JSON.stringify({ expectedVersion: card.version, ...(beforeCardId ? { beforeCardId } : {}) }),
@@ -294,7 +299,10 @@ async function apiError(response: Response): Promise<ApiError> {
   } catch {
     // A proxy failure may not have a JSON body.
   }
-  return new ApiError(problem?.detail ?? problem?.title ?? `Request failed (${response.status})`, response.status, problem?.type);
+  const retryAfter = response.status === 429 ? response.headers.get("Retry-After") : null;
+  const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : NaN;
+  const retryAfterMs = Number.isFinite(seconds) ? Math.min(seconds * 1000, 2_147_483_647) : undefined;
+  return new ApiError(problem?.detail ?? problem?.title ?? `Request failed (${response.status})`, response.status, problem?.type, retryAfterMs);
 }
 
 function eventBoundary(buffer: string): { index: number; length: number } | null {

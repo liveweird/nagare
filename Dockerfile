@@ -6,9 +6,24 @@ RUN apt-get update \
     && useradd --create-home --uid 1000 blood \
     && install -d -o blood -g blood /cache /out /work/server
 COPY --chown=blood:blood docker/blood/install.sh /home/blood/install.sh
+COPY --chown=blood:blood docker/blood/compiler.sha256 /home/blood/compiler.sha256
 USER blood
+ARG TARGETARCH
 RUN printf '%s  %s\n' 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3 /home/blood/install.sh \
-    | sha256sum -c - && sh /home/blood/install.sh --version 0.0.28
+    | sha256sum -c - \
+    && set -eu \
+    && version=0.0.28 \
+    && case "$TARGETARCH" in \
+        amd64) host=linux-x86_64 ;; \
+        arm64) host=linux-arm64 ;; \
+        *) echo "Unsupported Blood compiler architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && archive=$(mktemp) \
+    && trap 'rm -f -- "$archive"' EXIT \
+    && curl -q --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --max-time 600 --retry 3 \
+        --max-filesize 536870912 -o "$archive" \
+        "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$host.tar.gz" \
+    && sh /home/blood/install.sh --version "$version" --archive "$archive" --checksums /home/blood/compiler.sha256
 ENV PATH=/home/blood/.blood/bin:$PATH \
     BLOOD_CC=/usr/bin/clang-18 \
     BLOOD_CACHE_DIR=/cache/blood
@@ -83,6 +98,8 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 WORKDIR /app/tests
 COPY tests/package*.json ./
 RUN npm ci
+COPY --from=web-deps /src/web/node_modules/typescript/ ./node_modules/typescript/
+COPY web/src/api.ts web/src/types.ts /app/web-client/
 COPY tests/ ./
 COPY openapi/ /app/openapi/
 USER pwuser

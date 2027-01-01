@@ -97,7 +97,19 @@ test("expires tickets and sessions, and closes browser streams on logout", async
   assert.equal((await request(projectsPath, { headers: { cookie: replacement } })).status, 401);
 });
 
-async function startGateway(t: TestContext) {
+test("a browser proof session shares stream capacity with its direct owner credential", async t => {
+  const { origin, socketPath, request, exchange } = await startGateway(t, 1);
+  const cookie = sessionCookie(await exchange(await readTicket(socketPath)));
+  const stream = await request(eventsPath, { headers: { cookie } });
+  assert.equal(stream.status, 200);
+  try {
+    const bearer = await fetch(`${origin}${eventsPath}`, { headers: { authorization: `Bearer ${ownerToken}` } });
+    assert.equal(bearer.status, 429);
+    await bearer.body?.cancel();
+  } finally { await stream.body?.cancel(); }
+});
+
+async function startGateway(t: TestContext, maxStreamsPerCredential?: number) {
   const dir = await mkdtemp(join(tmpdir(), "nagare-session-"));
   const socketPath = join(dir, "ticket.sock");
   const listener = createServer();
@@ -114,6 +126,7 @@ async function startGateway(t: TestContext) {
     apiOrigin: "http://api.example",
     webRoot: dir,
     browserSessions: sessions,
+    ...(maxStreamsPerCredential === undefined ? {} : { maxStreamsPerCredential }),
     fetchImpl: async (input, init) => {
       const request = new Request(input, init);
       const authorization = request.headers.get("authorization");

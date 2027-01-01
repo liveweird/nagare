@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Nagare API
-  version: 0.16.1
+  version: 0.17.0
   description: |
     Board and handoff operations shared by the browser and the MCP adapter.
     On the configured loopback origin, the gateway also accepts a browser session
@@ -54,9 +54,9 @@ paths:
       description: Check a local browser session using the cookie and its matching browser proof.
       responses:
         '204': { description: The browser session is active. }
-        '401': { description: The browser session is absent or invalid. }
-        '403': { description: The request is outside the configured browser origin. }
-        '404': { description: Local browser sessions are disabled. }
+        '401': { $ref: '#/components/responses/BrowserSessionUnauthorized' }
+        '403': { $ref: '#/components/responses/BrowserSessionOriginRejected' }
+        '404': { $ref: '#/components/responses/BrowserSessionDisabled' }
     post:
       operationId: redeemBrowserTicket
       security: []
@@ -76,17 +76,42 @@ paths:
           headers:
             Set-Cookie:
               schema: { type: string }
-        '401': { description: 'The ticket is invalid, expired or already used.' }
-        '403': { description: The request is outside the configured browser origin. }
-        '404': { description: Local browser sessions are disabled. }
+        '400':
+          description: The gateway could not parse the request body as JSON.
+          content:
+            text/plain:
+              schema: { type: string, const: Bad Request }
+        '401': { $ref: '#/components/responses/BrowserSessionUnauthorized' }
+        '403': { $ref: '#/components/responses/BrowserSessionOriginRejected' }
+        '404': { $ref: '#/components/responses/BrowserSessionDisabled' }
+        '413':
+          description: The JSON request body exceeds the gateway's 5 MiB limit.
+          content:
+            text/plain:
+              schema: { type: string, const: Payload Too Large }
+        '415':
+          description: The JSON request body uses an unsupported charset or content encoding.
+          content:
+            text/plain:
+              schema: { type: string, const: Unsupported Media Type }
+        '500':
+          description: An unexpected gateway error occurred while reading the request body.
+          content:
+            text/plain:
+              schema: { type: string, const: Internal Server Error }
     delete:
       operationId: revokeBrowserSession
       security: []
       description: Revoke a local browser session using the cookie and its matching browser proof.
       responses:
-        '204': { description: The browser session cookie was cleared. }
-        '403': { description: The request is outside the configured browser origin. }
-        '404': { description: Local browser sessions are disabled. }
+        '204':
+          description: The browser session cookie was cleared.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/BrowserSessionUnauthorized' }
+        '403': { $ref: '#/components/responses/BrowserSessionOriginRejected' }
+        '404': { $ref: '#/components/responses/BrowserSessionDisabled' }
   /api/v1/projects:
     get:
       operationId: listProjects
@@ -194,6 +219,8 @@ paths:
         Notifications can be coalesced. Read the current project list and board
         snapshots after connecting or reconnecting. The stream does not replay
         missed events.
+        A credential can open at most eight event streams per gateway. Browser
+        sessions share the quota of their underlying owner credential.
       responses:
         '200':
           description: A stream of Server-Sent Events. Comment lines can be used as heartbeats.
@@ -208,6 +235,15 @@ paths:
                 data: {"project":"nagare"}
 
         '401': { $ref: '#/components/responses/Problem' }
+        '429':
+          description: The credential already has eight open event streams.
+          headers:
+            Retry-After:
+              description: Delay in seconds before retrying.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         default: { $ref: '#/components/responses/Problem' }
   /api/v1/projects/{project}/board:
     parameters:
@@ -979,6 +1015,25 @@ components:
             properties:
               expectedVersion: { $ref: '#/components/schemas/Version' }
   responses:
+    BrowserSessionUnauthorized:
+      description: The browser proof, session, or ticket is invalid. Tickets are single-use and expire.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    BrowserSessionOriginRejected:
+      description: The request is outside the configured browser origin.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { const: invalid_origin }
+    BrowserSessionDisabled:
+      description: Local browser sessions are disabled.
+      content:
+        text/plain:
+          schema: { type: string, const: Not Found }
     StructuredImportReceipt:
       description: Card identifiers in input order.
       content:
@@ -1047,7 +1102,9 @@ components:
         revokedAt: { type: ['string', 'null'], format: date-time }
     CardId:
       type: string
-      minLength: 1
+      format: int64
+      pattern: '^[1-9][0-9]{0,18}$'
+      description: Positive signed 64-bit integer as a decimal string without leading zeros.
     ExternalId:
       type: string
       minLength: 1
@@ -1268,6 +1325,11 @@ components:
                   - type: 'null'
               kind: { type: string }
               actor: { enum: [owner, agent] }
+              agentTokenId:
+                description: The managed credential recorded for this event. Only owner requests can see its ID. Unattributed events return null.
+                anyOf:
+                  - $ref: '#/components/schemas/AgentTokenId'
+                  - type: 'null'
               detail: { type: string, maxLength: 200 }
               createdAt: { type: string, format: date-time }
               archived: { type: boolean }

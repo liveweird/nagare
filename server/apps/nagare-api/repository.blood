@@ -24,7 +24,7 @@ pub fn projects_for(principal: Principal) -> Vec<ProjectRow> needs { sql.Db } fa
 }
 
 pub fn agent_principal_for_digest(digest: str) -> Option<AgentPrincipalRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT p.slug AS project FROM project_agent_tokens AS t JOIN projects AS p ON p.id = t.project_id WHERE t.token_digest = $digest AND t.revoked_at IS NULL".query_opt<AgentPrincipalRow>()?
+    sql"SELECT t.id, p.slug AS project FROM project_agent_tokens AS t JOIN projects AS p ON p.id = t.project_id WHERE t.token_digest = $digest AND t.revoked_at IS NULL".query_opt<AgentPrincipalRow>()?
 }
 
 pub fn agent_tokens_for(project: str) -> Option<Vec<AgentTokenRow>> needs { sql.Db } fails { sql.Error } {
@@ -88,7 +88,7 @@ pub fn project_card_by_external_id(project: str, external_id: str) -> Option<Car
 
 pub enum RelationshipChange { Changed(CardRow), ProjectMissing, CardMissing, RelatedMissing, Stale, Cycle }
 
-pub fn change_relationship(project: str, id: i64, expected: i64, action: str, related: Option<i64>, blocking: Option<bool>, actor: Actor) -> RelationshipChange needs { sql.Db } fails { sql.Error } {
+pub fn change_relationship(project: str, id: i64, expected: i64, action: str, related: Option<i64>, blocking: Option<bool>, principal: Principal) -> RelationshipChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> RelationshipChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -120,10 +120,11 @@ pub fn change_relationship(project: str, id: i64, expected: i64, action: str, re
             let _ = tx.exec(sql"DELETE FROM card_prerequisites WHERE card_id = $id AND prerequisite_id = $related_id")?
         }
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE id = $id")?
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let detail = "${action}:${related_id}"
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'relationship_changed', $by, $detail)")?
-        if was_blocking { let _ = tx.exec(record_unblocked(id, by))? }
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'relationship_changed', $by, $detail, $agent_token_id)")?
+        if was_blocking { let _ = tx.exec(record_unblocked(id, by, agent_token_id))? }
         let columns = card_columns()
         let card: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(card)
@@ -132,7 +133,7 @@ pub fn change_relationship(project: str, id: i64, expected: i64, action: str, re
 
 pub enum ChecklistChange { Changed(CardRow), ProjectMissing, CardMissing, ItemMissing, Stale, Limit }
 
-pub fn change_checklist(project: str, id: i64, expected: i64, action: str, item_id: Option<i64>, item_text: Option<str>, checked: Option<bool>, actor: Actor) -> ChecklistChange needs { sql.Db } fails { sql.Error } {
+pub fn change_checklist(project: str, id: i64, expected: i64, action: str, item_id: Option<i64>, item_text: Option<str>, checked: Option<bool>, principal: Principal) -> ChecklistChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> ChecklistChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -158,9 +159,10 @@ pub fn change_checklist(project: str, id: i64, expected: i64, action: str, item_
             let _ = tx.exec(sql"UPDATE card_checklist SET depth = depth - 1 WHERE card_id = $id AND id > $selected AND id < COALESCE((SELECT MIN(id) FROM card_checklist WHERE card_id = $id AND id > $selected AND depth <= $removed_depth), 9223372036854775807)")?
         }
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE id = $id")?
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let detail = "${action}:${selected}"
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'checklist_changed', $by, $detail)")?
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'checklist_changed', $by, $detail, $agent_token_id)")?
         let columns = card_columns()
         let card: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(card)
@@ -189,7 +191,7 @@ pub enum ConfirmImport {
     PreviewChanged, ParseError(ImportParseError), ReceiptCorrupt,
 }
 
-pub fn confirm_markdown_import(project: str, source: str, expected: Vec<ImportCandidate>, request_id: str, actor: Actor, _now: i64) -> ConfirmImport needs { sql.Db } fails { sql.Error } {
+pub fn confirm_markdown_import(project: str, source: str, expected: Vec<ImportCandidate>, request_id: str, principal: Principal, _now: i64) -> ConfirmImport needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> ConfirmImport {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -217,7 +219,8 @@ pub fn confirm_markdown_import(project: str, source: str, expected: Vec<ImportCa
         if approved.candidates != expected { return .PreviewChanged }
 
         let rank: i64 = tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = 'new' AND archived_at IS NULL")?
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let card_ids: Vec<str> = []
         for i in 0..approved.candidates.len() {
             let candidate = approved.candidates[i].clone()
@@ -225,7 +228,7 @@ pub fn confirm_markdown_import(project: str, source: str, expected: Vec<ImportCa
             let title = candidate.title
             let lane = candidate.lane
             let id: i64 = tx.scalar<i64>(sql"INSERT INTO cards (project_id, title, lane, status, rank, version) VALUES ($pid, $title, $lane, 'new', $card_rank, 1) RETURNING id")?
-            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'created', $by, 'new')")?
+            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'created', $by, 'new', $agent_token_id)")?
             card_ids.push("${id}")
         }
         let candidates_json = std.json.encode(approved.candidates)
@@ -254,7 +257,7 @@ priv fn filter_active_import(parsed: ParsedImport, active: Vec<ActiveCardKeyRow>
 
 pub enum AddCard { Added(CardRow), ProjectMissing, ExternalIdTaken }
 
-pub fn add_card(project: str, title: str, lane: str, details: CardDetails, external_id: Option<str>, actor: Actor, _now: i64) -> AddCard needs { sql.Db } fails { sql.Error } {
+pub fn add_card(project: str, title: str, lane: str, details: CardDetails, external_id: Option<str>, principal: Principal, _now: i64) -> AddCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> AddCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -263,8 +266,9 @@ pub fn add_card(project: str, title: str, lane: str, details: CardDetails, exter
         let description = details.description
         let inserted: Option<i64> = tx.scalar_opt<i64>(sql"INSERT INTO cards (project_id, title, lane, description, tags, external_id, status, rank, version) VALUES ($pid, $title, $lane, $description, CAST($tags_json AS jsonb), $external_id::text, 'new', $rank, 1) ON CONFLICT (project_id, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id")?
         let .Some(id) = inserted else { return .ExternalIdTaken }
-        let by = actor_name(actor)
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'created', $by, 'new')")?
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'created', $by, 'new', $agent_token_id)")?
         let columns = card_columns()
         let added: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Added(added)
@@ -281,7 +285,7 @@ pub struct CardPatch {
     pub focused: Option<bool>,
 }
 
-pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, actor: Actor, _now: i64) -> DetailsChange needs { sql.Db } fails { sql.Error } {
+pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, principal: Principal, _now: i64) -> DetailsChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> DetailsChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -300,8 +304,9 @@ pub fn update_details(project: str, id: i64, patch: CardPatch, expected: i64, ac
         let focused = patch.focused ?? card.focused
         let changed_count = tx.exec(sql"UPDATE cards SET title = $title, lane = $lane, description = $description, tags = CAST($tags_json AS jsonb), focused = $focused, version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND id = $id AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
-        let by = actor_name(actor)
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'details_updated', $by, $detail)")?
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'details_updated', $by, $detail, $agent_token_id)")?
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
     })?
@@ -327,7 +332,19 @@ pub enum MoveCard {
     Restricted(MoveRestriction), InvalidFeedback, FeedbackBlocked, PrerequisiteBlocked,
 }
 
-pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_status: Option<str>, before: Option<i64>, feedback: Option<str>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
+// Call under the project lock. Only active cards in the destination status share these ranks.
+priv fn reserve_card_rank(mut tx: sql.Tx, pid: i64, id: i64, status: str, before: Option<i64>) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let .Some(before_id) = before else {
+        return .Some(tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND id <> $id AND archived_at IS NULL")?)
+    }
+    if before_id == id { return .None }
+    let before_rank: Option<i64> = tx.scalar_opt<i64>(sql"SELECT rank FROM cards WHERE project_id = $pid AND id = $before_id AND status = $status AND archived_at IS NULL")?
+    let .Some(anchor_rank) = before_rank else { return .None }
+    let _ = tx.exec(sql"UPDATE cards SET rank = rank + 1 WHERE project_id = $pid AND status = $status AND rank >= $anchor_rank AND archived_at IS NULL")?
+    .Some(anchor_rank)
+}
+
+pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_status: Option<str>, before: Option<i64>, feedback: Option<str>, principal: Principal, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -336,43 +353,35 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_sta
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
         if (expected_status ?? card.status.clone()) != card.status { return .WrongStatus }
-        if move_restriction(actor, card.status, target) is .Some(reason) { return .Restricted(reason) }
-        if feedback is .Some(_) && (actor != .Owner || card.status != "feedback" || target != "ready") { return .InvalidFeedback }
-        if actor == .Agent && card.status != target && (card.blocking ?? false) { return .FeedbackBlocked }
+        if move_restriction(principal.actor, card.status, target) is .Some(reason) { return .Restricted(reason) }
+        if feedback is .Some(_) && (principal.actor != .Owner || card.status != "feedback" || target != "ready") { return .InvalidFeedback }
+        if principal.actor == .Agent && card.status != target && (card.blocking ?? false) { return .FeedbackBlocked }
         if card.status != target && (target == "in_progress" || target == "releasing" || target == "done") {
             let blocked: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = $id AND link.blocking AND pre.status <> 'done')")?
             if blocked { return .PrerequisiteBlocked }
         }
-        let rank: i64 = match before {
-            .Some(before_id) => {
-                if before_id == id { return .BeforeMissing }
-                let before_rank: Option<i64> = tx.scalar_opt<i64>(sql"SELECT rank FROM cards WHERE project_id = $pid AND id = $before_id AND status = $target AND archived_at IS NULL")?
-                let .Some(found) = before_rank else { return .BeforeMissing }
-                let _ = tx.exec(sql"UPDATE cards SET rank = rank + 1 WHERE project_id = $pid AND status = $target AND rank >= $found AND archived_at IS NULL")?
-                found
-            },
-            .None => tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $target AND id <> $id AND archived_at IS NULL")?,
-        }
+        let .Some(rank) = reserve_card_rank(mut tx, pid, id, target, before)? else { return .BeforeMissing }
         let changed_count = tx.exec(sql"UPDATE cards SET status_since = CASE WHEN status <> $target THEN CURRENT_TIMESTAMP ELSE status_since END, status = $target, rank = $rank, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         if feedback is .Some(body) {
             // Colons are reserved from public request IDs. The source version identifies this handoff.
             let request_id = "feedback:${expected}"
-            let _ = tx.exec(sql"WITH added AS (INSERT INTO card_comments (card_id, body, author, request_id) VALUES ($id, $body, $by, $request_id) RETURNING id) INSERT INTO card_events (card_id, kind, actor, detail) SELECT $id, 'comment_added', $by, added.id::text FROM added")?
+            let _ = tx.exec(sql"WITH added AS (INSERT INTO card_comments (card_id, body, author, request_id) VALUES ($id, $body, $by, $request_id) RETURNING id) INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) SELECT $id, 'comment_added', $by, added.id::text, $agent_token_id FROM added")?
         }
         let detail = "${card.status}->${target}"
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'moved', $by, $detail)")?
-        if card.status != target && target == "ready" { let _ = tx.exec(record_ready(id, by))? }
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'moved', $by, $detail, $agent_token_id)")?
+        if card.status != target && target == "ready" { let _ = tx.exec(record_ready(id, by, agent_token_id))? }
         if card.status != target && target == "done" {
-            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) SELECT c.id, 'unblocked', $by, c.status FROM card_prerequisites affected JOIN cards c ON c.id = affected.card_id WHERE affected.prerequisite_id = $id AND affected.blocking AND c.project_id = $pid AND c.archived_at IS NULL AND ${no_card_blockers()} ORDER BY c.id")?
+            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) SELECT c.id, 'unblocked', $by, c.status, $agent_token_id FROM card_prerequisites affected JOIN cards c ON c.id = affected.card_id WHERE affected.prerequisite_id = $id AND affected.blocking AND c.project_id = $pid AND c.archived_at IS NULL AND ${no_card_blockers()} ORDER BY c.id")?
         }
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Moved(changed)
     })?
 }
 
-pub fn reorder_card(project: str, id: i64, expected: i64, before: Option<i64>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
+pub fn reorder_card(project: str, id: i64, expected: i64, before: Option<i64>, principal: Principal, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -381,21 +390,13 @@ pub fn reorder_card(project: str, id: i64, expected: i64, before: Option<i64>, a
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
         let status = card.status.clone()
-        let rank: i64 = match before {
-            .Some(before_id) => {
-                if before_id == id { return .BeforeMissing }
-                let before_rank: Option<i64> = tx.scalar_opt<i64>(sql"SELECT rank FROM cards WHERE project_id = $pid AND id = $before_id AND status = $status AND archived_at IS NULL")?
-                let .Some(found) = before_rank else { return .BeforeMissing }
-                let _ = tx.exec(sql"UPDATE cards SET rank = rank + 1 WHERE project_id = $pid AND status = $status AND rank >= $found AND archived_at IS NULL")?
-                found
-            },
-            .None => tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND id <> $id AND archived_at IS NULL")?,
-        }
+        let .Some(rank) = reserve_card_rank(mut tx, pid, id, status, before)? else { return .BeforeMissing }
         let changed_count = tx.exec(sql"UPDATE cards SET rank = $rank, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE project_id = $pid AND id = $id AND status = $status AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let detail = "${status}->${status}"
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'moved', $by, $detail)")?
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'moved', $by, $detail, $agent_token_id)")?
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Moved(changed)
     })?
@@ -408,7 +409,7 @@ pub enum MergeCards {
     SourceFeedbackReserved, SourceAttentionOpen, SourcePrerequisiteBlocked, DescriptionTooLong, TagsTooMany, Corrupt,
 }
 
-pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_expected: i64, replacement_description: Option<str>, replacement_tags: Option<Vec<str>>, actor: Actor, _now: i64) -> MergeCards needs { sql.Db } fails { sql.Error } {
+pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_expected: i64, replacement_description: Option<str>, replacement_tags: Option<Vec<str>>, principal: Principal, _now: i64) -> MergeCards needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> MergeCards {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -419,7 +420,7 @@ pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_
         let source_card: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $source_id AND c.archived_at IS NULL FOR UPDATE OF c")?
         let .Some(source) = source_card else { return .SourceMissing }
         if card.version != expected || source.version != source_expected { return .Stale }
-        if !may_change_archived_state(actor, source.status) { return .SourceFeedbackReserved }
+        if !may_change_archived_state(principal.actor, source.status) { return .SourceFeedbackReserved }
         if source.question is .Some { return .SourceAttentionOpen }
         if source.status != "done" {
             let blocked: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS dep ON dep.id = link.card_id WHERE link.prerequisite_id = $source_id AND link.blocking AND dep.archived_at IS NULL)")?
@@ -451,11 +452,12 @@ pub fn merge_cards(project: str, id: i64, expected: i64, source_id: i64, source_
         if changed == 0 { return .CardMissing }
         let source_changed = tx.exec(sql"UPDATE cards SET archived_at = clock_timestamp(), version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND id = $source_id AND archived_at IS NULL")?
         if source_changed == 0 { return .SourceMissing }
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let destination_detail = "source:${source_id}"
         let source_detail = "destination:${id}"
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'merged', $by, $destination_detail)")?
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($source_id, 'merged_into', $by, $source_detail)")?
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'merged', $by, $destination_detail, $agent_token_id)")?
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($source_id, 'merged_into', $by, $source_detail, $agent_token_id)")?
         let merged: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         let archived_source: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $source_id")?
         .Merged(MergeRows { card: merged, source: archived_source })
@@ -496,7 +498,7 @@ pub struct SplitRows { pub card: CardRow, pub children: Vec<CardRow> }
 
 pub enum SplitCard { Split(SplitRows), ProjectMissing, CardMissing, Stale }
 
-pub fn split_card(project: str, id: i64, expected: i64, remaining_description: Option<str>, children: Vec<SplitChild>, actor: Actor, _now: i64) -> SplitCard needs { sql.Db } fails { sql.Error } {
+pub fn split_card(project: str, id: i64, expected: i64, remaining_description: Option<str>, children: Vec<SplitChild>, principal: Principal, _now: i64) -> SplitCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> SplitCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -508,7 +510,8 @@ pub fn split_card(project: str, id: i64, expected: i64, remaining_description: O
         let source_lane = card.lane
         let rank: i64 = tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = 'new' AND archived_at IS NULL")?
         let child_ids: Vec<i64> = []
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let child_offset: i64 = 0
         for child in children {
             let lane = child.lane
@@ -519,7 +522,7 @@ pub fn split_card(project: str, id: i64, expected: i64, remaining_description: O
             let child_id: i64 = tx.scalar<i64>(sql"INSERT INTO cards (project_id, title, lane, description, tags, status, rank, version) VALUES ($pid, $title, COALESCE($lane, $source_lane), $child_description, CAST($tags_json AS jsonb), 'new', $child_rank, 1) RETURNING id")?
             let _ = tx.exec(sql"INSERT INTO card_parent (child_id, parent_id) VALUES ($child_id, $id)")?
             let child_detail = "source:${id}"
-            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($child_id, 'split_from', $by, $child_detail)")?
+            let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($child_id, 'split_from', $by, $child_detail, $agent_token_id)")?
             child_ids.push(child_id)
             child_offset = child_offset + 1
         }
@@ -533,14 +536,14 @@ pub fn split_card(project: str, id: i64, expected: i64, remaining_description: O
             std.text.push(mut split_detail, "${child_id}")
             created.push(tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $child_id")?)
         }
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'split', $by, $split_detail)")?
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'split', $by, $split_detail, $agent_token_id)")?
         .Split(SplitRows { card: updated, children: created })
     })?
 }
 
 pub enum ArchiveChange { Changed(CardRow), ProjectMissing, CardMissing, Stale, FeedbackReserved, AttentionOpen, AlreadyArchived, NotArchived }
 
-pub fn archive_card(project: str, id: i64, expected: i64, actor: Actor) -> ArchiveChange needs { sql.Db } fails { sql.Error } {
+pub fn archive_card(project: str, id: i64, expected: i64, principal: Principal) -> ArchiveChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> ArchiveChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -548,7 +551,7 @@ pub fn archive_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let current: Option<CardRow> = tx.query_opt<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.project_id = $pid AND c.id = $id FOR UPDATE OF c")?
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
-        if !may_change_archived_state(actor, card.status) { return .FeedbackReserved }
+        if !may_change_archived_state(principal.actor, card.status) { return .FeedbackReserved }
         match archive_eligibility(card.question is .Some, card.archived_at is .Some) {
             .AlreadyArchived => return .AlreadyArchived,
             .AttentionOpen => return .AttentionOpen,
@@ -557,14 +560,15 @@ pub fn archive_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let changed_count = tx.exec(sql"UPDATE cards SET archived_at = clock_timestamp(), version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND id = $id AND archived_at IS NULL")?
         if changed_count == 0 { return .AlreadyArchived }
         let detail = "rank:${card.rank}"
-        let by = actor_name(actor)
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'archived', $by, $detail)")?
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'archived', $by, $detail, $agent_token_id)")?
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
     })?
 }
 
-pub fn restore_card(project: str, id: i64, expected: i64, actor: Actor) -> ArchiveChange needs { sql.Db } fails { sql.Error } {
+pub fn restore_card(project: str, id: i64, expected: i64, principal: Principal) -> ArchiveChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> ArchiveChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -573,7 +577,7 @@ pub fn restore_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
         if card.archived_at is .None { return .NotArchived }
-        if !may_change_archived_state(actor, card.status) { return .FeedbackReserved }
+        if !may_change_archived_state(principal.actor, card.status) { return .FeedbackReserved }
         let rank = card.rank
         let status = card.status.clone()
         let occupied: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM cards WHERE project_id = $pid AND status = $status AND rank = $rank AND archived_at IS NULL)")?
@@ -583,9 +587,10 @@ pub fn restore_card(project: str, id: i64, expected: i64, actor: Actor) -> Archi
         let changed_count = tx.exec(sql"UPDATE cards SET archived_at = NULL, rank = $rank, version = version + 1, updated_at = GREATEST(updated_at, clock_timestamp()) WHERE project_id = $pid AND id = $id AND archived_at IS NOT NULL")?
         if changed_count == 0 { return .NotArchived }
         let detail = "rank:${rank}"
-        let by = actor_name(actor)
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'restored', $by, $detail)")?
-        if status == "ready" { let _ = tx.exec(record_ready(id, by))? }
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'restored', $by, $detail, $agent_token_id)")?
+        if status == "ready" { let _ = tx.exec(record_ready(id, by, agent_token_id))? }
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
     })?
@@ -611,13 +616,14 @@ pub struct CommentChangeRows { pub comment: CommentRow, pub card: CardRow }
 
 pub enum AddComment { Added(CommentChangeRows), Repeated(CommentChangeRows), ProjectMissing, CardMissing, RequestConflict, Archived }
 
-pub fn add_comment(project: str, id: i64, body: str, request_id: str, actor: Actor, _now: i64) -> AddComment needs { sql.Db } fails { sql.Error } {
+pub fn add_comment(project: str, id: i64, body: str, request_id: str, principal: Principal, _now: i64) -> AddComment needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> AddComment {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
         let archived: Option<bool> = tx.scalar_opt<bool>(sql"SELECT archived_at IS NOT NULL FROM cards WHERE project_id = $pid AND id = $id")?
         let .Some(is_archived) = archived else { return .CardMissing }
-        let author = actor_name(actor)
+        let author = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let existing: Option<CommentRow> = tx.query_opt<CommentRow>(sql"SELECT id, body, author, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at FROM card_comments WHERE card_id = $id AND author = $author AND request_id = $request_id")?
         let columns = card_columns()
         match existing {
@@ -631,7 +637,7 @@ pub fn add_comment(project: str, id: i64, body: str, request_id: str, actor: Act
                 let comment: CommentRow = tx.query_one<CommentRow>(sql"INSERT INTO card_comments (card_id, body, author, request_id, created_at) VALUES ($id, $body, $author, $request_id, clock_timestamp()) RETURNING id, body, author, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at")?
                 let _ = tx.exec(sql"UPDATE cards SET updated_at = GREATEST(updated_at, clock_timestamp()) WHERE id = $id")?
                 let detail = "${comment.id}"
-                let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'comment_added', $author, $detail)")?
+                let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'comment_added', $author, $detail, $agent_token_id)")?
                 let card: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
                 .Added(CommentChangeRows { comment, card })
             },
@@ -639,7 +645,7 @@ pub fn add_comment(project: str, id: i64, body: str, request_id: str, actor: Act
     })?
 }
 
-pub fn request_attention(project: str, id: i64, question: str, blocking: bool, expected: i64, _now: i64) -> AttentionChange needs { sql.Db } fails { sql.Error } {
+pub fn request_attention(project: str, id: i64, question: str, blocking: bool, expected: i64, principal: Principal, _now: i64) -> AttentionChange needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> AttentionChange {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
         let .Some(pid) = project_id else { return .ProjectMissing }
@@ -650,7 +656,8 @@ pub fn request_attention(project: str, id: i64, question: str, blocking: bool, e
         if open { return .AlreadyOpen }
         let _ = tx.exec(sql"INSERT INTO attention_requests (card_id, question, blocking, requested_by) VALUES ($id, $question, $blocking, 'agent')")?
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id")?
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_requested', 'agent', $question)")?
+        let agent_token_id = principal.agent_token_id
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'attention_requested', 'agent', $question, $agent_token_id)")?
         let columns = card_columns()
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)
@@ -666,8 +673,8 @@ pub fn resolve_attention(project: str, id: i64, answer: str, expected: i64, _now
         if version != expected { return .Stale }
         let .Some(was_blocking) = tx.scalar_opt<bool>(sql"UPDATE attention_requests SET resolved_by = 'owner', answer = $answer, resolved_at = CURRENT_TIMESTAMP WHERE card_id = $id AND resolved_at IS NULL RETURNING blocking")? else { return .NoneOpen }
         let _ = tx.exec(sql"UPDATE cards SET version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id")?
-        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail) VALUES ($id, 'attention_resolved', 'owner', $answer)")?
-        if was_blocking { let _ = tx.exec(record_unblocked(id, "owner"))? }
+        let _ = tx.exec(sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) VALUES ($id, 'attention_resolved', 'owner', $answer, NULL)")?
+        if was_blocking { let _ = tx.exec(record_unblocked(id, "owner", .None))? }
         let columns = card_columns()
         let changed: CardRow = tx.query_one<CardRow>(sql"SELECT ${columns} FROM cards AS c ${card_joins()} WHERE c.id = $id")?
         .Changed(changed)

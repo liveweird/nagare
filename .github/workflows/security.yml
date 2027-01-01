@@ -1,0 +1,85 @@
+name: Security scans
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  schedule:
+    - cron: '23 7 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan Git history with redacted output
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$PWD,dst=/repo,readonly" \
+            --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --config /repo/.github/gitleaks.toml --redact=100 --no-banner --verbose /repo
+
+  packages:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [edge, web]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit production dependencies from the lockfile
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          docker build --target node-base --tag nagare-audit-node .
+          docker run --rm \
+            --mount "type=bind,src=$PWD/$PACKAGE,dst=/src,readonly" \
+            --workdir /src nagare-audit-node \
+            npm audit --omit=dev --package-lock-only --audit-level=high
+
+  images:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and scan deployed images
+        env:
+          NAGARE_OWNER_TOKEN: unused
+          NAGARE_AGENT_TOKEN: unused
+          NAGARE_PG_PASSWORD: unused
+        run: |
+          docker build --target api --tag nagare-audit-api .
+          docker build --target gateway --tag nagare-audit-gateway .
+          db_image=$(docker compose --env-file /dev/null config --images db)
+          docker pull "$db_image"
+          scan_dir=$(mktemp -d)
+          trap 'rm -rf -- "$scan_dir"' EXIT
+          mkdir "$scan_dir/cache"
+          scan_failed=0
+          for image in nagare-audit-api nagare-audit-gateway "$db_image"; do
+            echo "Scanning $image"
+            docker save -o "$scan_dir/image.tar" "$image"
+            docker run --rm \
+              --mount "type=bind,src=$scan_dir/image.tar,dst=/image.tar,readonly" \
+              --mount "type=bind,src=$scan_dir/cache,dst=/cache" \
+              --env GRYPE_DB_CACHE_DIR=/cache \
+              ghcr.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
+              docker-archive:/image.tar --fail-on high || scan_failed=1
+          done
+          exit "$scan_failed"

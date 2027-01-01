@@ -60,10 +60,10 @@ pub fn no_card_blockers() -> sql.Query {
     sql"NOT EXISTS (SELECT 1 FROM attention_requests a WHERE a.card_id = c.id AND a.resolved_at IS NULL AND a.blocking) AND NOT EXISTS (SELECT 1 FROM card_prerequisites link JOIN cards pre ON pre.id = link.prerequisite_id WHERE link.card_id = c.id AND link.blocking AND pre.status <> 'done')"
 }
 
-pub fn record_ready(id: i64, by: str) -> sql.Query {
-    sql"INSERT INTO card_events (card_id, kind, actor, detail) SELECT c.id, 'ready', $by, c.status FROM cards c WHERE c.id = $id AND c.archived_at IS NULL AND c.status = 'ready' AND ${no_card_blockers()}"
+pub fn record_ready(id: i64, by: str, agent_token_id: Option<i64>) -> sql.Query {
+    sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) SELECT c.id, 'ready', $by, c.status, $agent_token_id FROM cards c WHERE c.id = $id AND c.archived_at IS NULL AND c.status = 'ready' AND ${no_card_blockers()}"
 }
 
-pub fn record_unblocked(id: i64, by: str) -> sql.Query {
-    sql"INSERT INTO card_events (card_id, kind, actor, detail) SELECT c.id, 'unblocked', $by, c.status FROM cards c WHERE c.id = $id AND c.archived_at IS NULL AND ${no_card_blockers()}"
+pub fn record_unblocked(id: i64, by: str, agent_token_id: Option<i64>) -> sql.Query {
+    sql"INSERT INTO card_events (card_id, kind, actor, detail, agent_token_id) SELECT c.id, 'unblocked', $by, c.status, $agent_token_id FROM cards c WHERE c.id = $id AND c.archived_at IS NULL AND ${no_card_blockers()}"
 }

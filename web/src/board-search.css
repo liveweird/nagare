@@ -23,14 +23,19 @@
   padding: 10px 12px;
 }
 
-.board-search-text,
-.board-search-choices {
+.board-search-primary, .board-search-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   gap: 8px;
 }
 
-.board-search-text label,
+.board-search-primary {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: end;
+}
+
+.board-search-primary label,
+.board-search-extra > label,
 .board-search-recent label {
   min-inline-size: 0;
   gap: 4px;
@@ -44,6 +49,12 @@
 
 .board-search-choices { align-items: start; }
 
+.board-search-extra {
+  display: grid;
+  gap: 8px;
+  padding-block-start: 4px;
+}
+
 .board-filter-group {
   min-inline-size: 0;
   background: var(--surface-subtle);
@@ -55,7 +66,7 @@
   border-color: var(--brand-6);
 }
 
-.board-filter-group > summary {
+:is(.board-filter-group, .board-search-more) > summary {
   display: flex;
   gap: 4px;
   align-items: center;
@@ -68,11 +79,12 @@
   border-radius: inherit;
 }
 
-.board-filter-group > summary::-webkit-details-marker { display: none; }
+:is(.board-filter-group, .board-search-more) > summary::-webkit-details-marker { display: none; }
 .board-filter-group > summary:hover { background: var(--brand-0); }
 .board-filter-group[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
-.board-filter-group > summary svg { flex: 0 0 14px; block-size: 14px; color: var(--brand-7); }
-.board-filter-group[open] > summary svg { rotate: 90deg; }
+:is(.board-filter-group, .board-search-more) > summary svg { flex: 0 0 14px; block-size: 14px; color: var(--brand-7); }
+:is(.board-filter-group, .board-search-more)[open] > summary svg { rotate: 90deg; }
+.board-search-more > summary { width: fit-content; color: var(--brand-7); }
 
 .board-filter-count {
   margin-inline-start: auto;
@@ -139,16 +151,8 @@
   accent-color: var(--brand-7);
 }
 
-.board-search-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: end;
-}
-
 .board-search-recent {
   display: grid;
-  flex: 1 1 15rem;
   grid-template-columns: minmax(0, 9rem) minmax(0, 6.5rem);
   gap: 4px 8px;
   align-items: end;
@@ -156,7 +160,12 @@
 }
 
 .board-search-recent p { grid-column: 1 / -1; }
-.board-search-actions > button { margin-inline-start: auto; }
+
+@container board-main (inline-size < 32rem) {
+  .board-inline-tools:has(.board-search) { max-block-size: 32dvh; }
+  .board-search-content { padding: 8px; }
+  .board-search-primary > button { padding-inline: 6px; }
+}
 
 @media (pointer: coarse) {
   .board-search input:not([type="checkbox"]),

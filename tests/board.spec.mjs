@@ -27,6 +27,12 @@ async function openOwnerBoard(page, url = origin) {
     await signInOwner(page);
 }
 
+async function openBoardOptions(page) {
+    const options = page.locator(".board-options");
+    const trigger = options.locator(":scope > summary");
+    if (await options.getAttribute("open") === null) await trigger.click();
+}
+
 async function openInbox(page) {
     const navigation = page.getByRole("navigation", { name: "Nagare navigation" });
     await navigation.getByRole("button", { name: /Needs you/ }).click();
@@ -225,7 +231,7 @@ async function verifyNarrowBoard(page, board) {
 
     const search = page.getByRole("button", { name: "Search", exact: true });
     await search.click();
-    const filters = page.getByRole("region", { name: "Board search filters" });
+    const filters = page.getByRole("search", { name: "Board search filters" });
     const searchTitle = filters.getByRole("searchbox", { name: "Title" });
     await expect(searchTitle).toBeFocused();
     await searchTitle.fill("Delivery task 1");
@@ -287,6 +293,7 @@ async function verifyNarrowBoard(page, board) {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await trigger.click();
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Project tools" }).click();
     const tools = page.getByRole("dialog", { name: `${board.name} tools` });
     await expect(tools).toBeVisible();
@@ -368,6 +375,7 @@ test("board and task links survive history navigation, reload, and a fresh sign-
     await expect(page.locator("html")).toHaveAttribute("data-appearance", "dark");
     const darkDefault = await cardColors();
     await page.emulateMedia({ colorScheme: "light" });
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Project tools" }).click();
     const projectTools = page.getByRole("dialog", { name: `${board.name} tools` });
     await projectTools.getByRole("button", { name: "Column colors" }).click();
@@ -595,6 +603,7 @@ test("the owner can send Feedback back with a note, approve Release, or archive 
     await expect(archive.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
     await archive.getByRole("button", { name: "Confirm archive", exact: true }).press("Enter");
     await expect(link(abandoned)).toHaveCount(0);
+    await openBoardOptions(page);
     await page.getByRole("link", { name: "Archive", exact: true }).click();
     await page.getByRole("link", { name: `Open archived ${abandoned}` }).click();
     await expect(page.getByRole("complementary", { name: `Card details: ${abandoned}` }).locator(".detail-status")).toHaveText("Feedback");
@@ -890,10 +899,12 @@ test("the board switches grouping and supports bookmarks for a single lane and i
     const laneLink = board.getByRole("link", { name: lane, exact: true });
     const cardLink = board.getByRole("link", { name: "Open First API task", exact: true });
     const details = page.getByRole("complementary", { name: "Card details: First API task" });
+    await openBoardOptions(page);
     await expect(grouping).toHaveAttribute("aria-pressed", "true");
     await expect(laneLink).toBeVisible();
     await cardLink.click();
 
+    await openBoardOptions(page);
     await grouping.press("Enter");
     await expect(grouping).toBeFocused();
     await expect(grouping).toHaveAttribute("aria-pressed", "false");
@@ -924,7 +935,7 @@ test("the board switches grouping and supports bookmarks for a single lane and i
     await expect(page).toHaveURL(laneUrl);
     await allLanes.press("Enter");
     await expect(page).toHaveURL(url);
-    await expect(grouping).toBeFocused();
+    await expect(page.getByText("More", { exact: true })).toBeFocused();
     await expect(board.getByRole("link", { name: "Open Studio task", exact: true })).toBeVisible();
     await page.goBack();
     await expect(page).toHaveURL(laneUrl);
@@ -947,6 +958,10 @@ test("a crowded lane's card pile can collapse independently and follows live ran
     const link = (name) => board.getByRole("link", { name: `Open ${name}`, exact: true });
     const collapse = board.getByRole("button", { name: "Collapse Ready cards in Delivery", exact: true });
     const expand = board.getByRole("button", { name: "Show 2 more cards in Ready, Delivery", exact: true });
+    const cardFontSize = await link("Ready front").evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+    const collapseFontSize = await collapse.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+    expect(collapseFontSize).toBeLessThan(cardFontSize);
+    expect((await collapse.boundingBox()).height).toBeGreaterThanOrEqual(24);
     await collapse.press("Enter");
     await expect(expand).toBeFocused();
     await expect(expand).toHaveAttribute("aria-expanded", "false");
@@ -1015,11 +1030,13 @@ test("dragging cards within a status persists rank across board views and tabs",
     try {
         await openOwnerBoard(page, url);
         await openOwnerBoard(observer, url);
+        await openBoardOptions(observer);
         await grouping(observer).click();
         await expect(flatOrder(observer)).toHaveText(["A1", "B1", "A2", "B2", "A3", "B3"]);
         const search = page.getByRole("button", { name: "Search", exact: true });
-        const filters = page.getByRole("region", { name: "Board search filters" });
+        const filters = page.getByRole("search", { name: "Board search filters" });
         await search.click();
+        await filters.getByText("More filters", { exact: true }).click();
         await filters.locator("summary").filter({ hasText: "Lanes" }).click();
         await filters.getByRole("checkbox", { name: "Alpha", exact: true }).check();
         await search.click();
@@ -1030,6 +1047,7 @@ test("dragging cards within a status persists rank across board views and tabs",
         await search.click();
         await filters.getByRole("button", { name: "Clear filters", exact: true }).click();
         await search.click();
+        await openBoardOptions(page);
         await grouping(page).click();
         await expect(flatOrder(page)).toHaveText(["B1", "A2", "B2", "A3", "A1", "B3"]);
         await drag(ids[5], ids[1], "before", ids[1]);
@@ -1167,6 +1185,7 @@ test("archiving removes a card live and restoring returns its read-only history 
     await expect(observedDetails).toHaveCount(0, { timeout: 4_000 });
     await expect(observer.getByRole("link", { name: "Open " + title, exact: true })).toHaveCount(0);
 
+    await openBoardOptions(page);
     await page.getByRole("link", { name: "Archive", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Archived cards", exact: true })).toBeVisible();
     await page.getByRole("link", { name: /Archive the reviewed handoff/ }).click();
@@ -1190,7 +1209,7 @@ test("a Markdown file can be previewed, edited, and imported onto a live board",
     const first = "Explain the Markdown preview";
     const second = "Link the pilot checklist";
     const source = `# Documentation\n- [ ] ${first}\n- [x] Publish old help`;
-    await page.getByText("Import / export", { exact: true }).click();
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Import Markdown", exact: true }).click();
     const markdown = page.getByLabel("Markdown backlog", { exact: true });
     await page.getByLabel(/choose a Markdown file/i).setInputFiles({
@@ -1393,6 +1412,15 @@ test("the owner can issue, copy once, and revoke a token on its project board", 
     const secret = dialog.getByLabel("Agent token", { exact: true });
     await expect(secret).toBeVisible();
     expect(await secret.evaluate((input) => /^nagare_agent_[0-9a-f]{64}$/.test(input.value))).toBe(true);
+    const tokenId = dialog.getByText(/^Token #[1-9]\d*$/);
+    await expect(tokenId).toBeVisible();
+    const tokenIdLabel = await tokenId.textContent();
+    const { id } = await created.json();
+    const note = await request.post(`${origin}/api/v1/projects/${first.slug}/cards/${id}/comments`, {
+        headers: { authorization: `Bearer ${await secret.inputValue()}` },
+        data: { requestId: "browser-token-attribution", body: "An auditable change." },
+    });
+    expect(note.status()).toBe(201);
     await dialog.getByRole("button", { name: "Copy agent token", exact: true }).click();
     await expect.poll(() => secret.evaluate(async (input) => (await navigator.clipboard.readText()) === input.value)).toBe(true);
     await expect(dialog.getByText("Agent token copied.", { exact: true })).toBeVisible();
@@ -1417,6 +1445,15 @@ test("the owner can issue, copy once, and revoke a token on its project board", 
     page.once("dialog", (confirmation) => confirmation.accept());
     await reopened.getByRole("button", { name: "Revoke " + label, exact: true }).click();
     await expect(reopened.getByText("Revoked", { exact: true })).toBeVisible();
+    await expect(reopened.getByText(tokenIdLabel, { exact: true })).toBeVisible();
+    await reopened.getByRole("button", { name: "Close agent tokens", exact: true }).click();
+
+    await openBoardOptions(page);
+    await page.getByRole("button", { name: "Project tools", exact: true }).click();
+    const tools = page.getByRole("dialog", { name: first.name + " tools", exact: true });
+    await tools.getByRole("button", { name: "Changes", exact: true }).click();
+    const activity = tools.getByRole("listitem").filter({ hasText: "Comment added" });
+    await expect(activity.getByText(`agent · ${tokenIdLabel}`, { exact: false })).toBeVisible();
 });
 
 test("the owner can restructure cards and lanes and browse project changes", async ({ page, request }) => {
@@ -1484,6 +1521,7 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await mergeDialog.getByRole("button", { name: "Merge cards", exact: true }).click();
     await expect(page.getByRole("link", { name: "Open Listen to feedback", exact: true })).toHaveCount(0);
 
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Browser workflow check tools" });
     await expect(dialog.getByText("Active cards", { exact: true })).toBeVisible();
@@ -1493,13 +1531,14 @@ test("the owner can restructure cards and lanes and browse project changes", asy
     await dialog.getByRole("button", { name: "Close project tools", exact: true }).click();
     const search = page.getByRole("button", { name: "Search", exact: true });
     await search.click();
-    const searchPanel = page.getByRole("region", { name: "Board search filters" });
+    const searchPanel = page.getByRole("search", { name: "Board search filters" });
     await searchPanel.getByRole("searchbox", { name: "Title", exact: true }).fill("release time");
     await page.getByRole("link", { name: "Open Confirm release time", exact: true }).click();
     await expect(page.getByRole("complementary", { name: "Card details: Confirm release time" })).toBeVisible();
     await searchPanel.getByRole("button", { name: "Clear filters", exact: true }).click();
     await search.click();
 
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
     await navigation.getByRole("button", { name: "Lanes", exact: true }).click();
     const laneList = dialog.getByRole("list", { name: "Lane order" });
@@ -1648,13 +1687,14 @@ test("board search combines task fields, multiple selections, flags, and relativ
 
     const toggle = page.getByRole("button", { name: "Search", exact: true });
     await toggle.click();
-    const panel = page.getByRole("region", { name: "Board search filters" });
+    const panel = page.getByRole("search", { name: "Board search filters" });
     const choices = async (label) => {
         const summary = panel.locator("summary").filter({ hasText: label });
         await summary.click();
         return panel.getByRole("group", { name: label, exact: true });
     };
     await panel.getByRole("searchbox", { name: "Title", exact: true }).fill("release");
+    await panel.getByText("More filters", { exact: true }).click();
     await panel.getByRole("searchbox", { name: "Description", exact: true }).fill("CUSTOMER rollout");
     await expect(cardLink("Release checklist")).toHaveCount(0);
     await expect(cardLink("Partner handbook")).toHaveCount(0);
@@ -1714,8 +1754,10 @@ test("board search combines task fields, multiple selections, flags, and relativ
     await expect(toggle).toBeFocused();
     await expect(handbook).toBeVisible();
 
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Group by lane" }).click();
     await expect(handbook).toBeVisible();
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Group by lane" }).click();
     await page.getByRole("link", { name: "Delivery", exact: true }).click();
     await expect(handbook).toBeVisible();
@@ -1733,7 +1775,25 @@ test("board search combines task fields, multiple selections, flags, and relativ
     await expect(tile.getByText("Focus", { exact: true })).toHaveCount(0);
     await expect(guide).toHaveCount(0);
 
+    await page.setViewportSize({ width: 320, height: 520 });
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Add card", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Project tools", exact: true })).toHaveCount(0);
+    const titleFilter = panel.getByRole("searchbox", { name: "Title", exact: true });
+    await titleFilter.fill("handbook");
+    await expect(handbook).toBeInViewport({ ratio: 1 });
+    await panel.getByText("More filters", { exact: true }).click();
+    await expect(handbook).toBeInViewport({ ratio: 1 });
+    await titleFilter.press("Escape");
+    await expect(toggle).toBeFocused();
+    await expect(handbook).toBeVisible();
+    await expect(cardLink("Release checklist")).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(toggle).toBeFocused();
+    await expect(cardLink("Release checklist")).toBeVisible();
+
     await page.setViewportSize({ width: 390, height: 450 });
+    await toggle.click();
     await page.getByRole("button", { name: "Add card", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Card title", exact: true })).toBeVisible();
     expect(await page.locator(".board-scroll").evaluate((scroll) => scroll.clientHeight)).toBeGreaterThan(40);
@@ -1754,6 +1814,7 @@ test("touch dragging scrolls a long lane list and can drop at the end", async ({
     expect(imported.status()).toBe(201);
     await page.setViewportSize({ width: 390, height: 660 });
     await openOwnerBoard(page, `${origin}/boards/${board.slug}`);
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Project tools", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: `${board.name} tools` });
     await dialog.getByRole("button", { name: "Lanes", exact: true }).click();
@@ -1781,7 +1842,7 @@ test("the owner imports structured cards and downloads their project at laptop w
     const title = "Portable board import";
     await openOwnerBoard(page);
     await page.getByRole("navigation", { name: "Nagare navigation" }).getByRole("link", { name: project, exact: true }).click();
-    await page.getByText("Import / export", { exact: true }).click();
+    await openBoardOptions(page);
     await page.getByRole("button", { name: "Import JSON", exact: true }).click();
     const document = { cards: [{
         ref: "portable-board-import", title, lane: "Transfer", status: "ready",
@@ -1799,7 +1860,7 @@ test("the owner imports structured cards and downloads their project at laptop w
     await expect(details.getByText(/External ID: test:portable-board/)).toBeVisible();
 
     await details.getByRole("button", { name: "Close card details" }).click();
-    await page.getByText("Import / export", { exact: true }).click();
+    await openBoardOptions(page);
     const [download, exportResponse] = await Promise.all([
         page.waitForEvent("download", { timeout: 5000 }),
         page.waitForResponse((response) => response.url().endsWith("/export"), { timeout: 5000 }),
@@ -1814,6 +1875,7 @@ test("the owner imports structured cards and downloads their project at laptop w
     await details.getByRole("button", { name: "Archive card", exact: true }).click();
     await page.getByRole("dialog", { name: "Archive card", exact: true })
         .getByRole("button", { name: "Confirm archive", exact: true }).click();
+    await openBoardOptions(page);
     await page.getByRole("link", { name: "Archive", exact: true }).click();
     await page.getByRole("link", { name: `Open archived ${title}` }).click();
     await page.getByRole("button", { name: "Restore card" }).click();
@@ -1854,6 +1916,7 @@ test("optional relationship lines track live moves, collapsed piles and board la
     const toggle = page.getByRole("button", { name: "Relationship lines" });
     const lines = page.locator("svg.relationship-lines");
     const path = (kind, from) => lines.locator(`path[data-kind="${kind}"][data-from="${from}"][data-to="${verify}"][d]`);
+    await openBoardOptions(page);
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await expect(lines).toHaveCount(0);
     await toggle.press("Space");
@@ -1896,11 +1959,13 @@ test("optional relationship lines track live moves, collapsed piles and board la
     await page.setViewportSize({ width: 1760, height: 900 });
     await expect.poll(aligned).toBe(true);
     await open();
+    await openBoardOptions(page);
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(path("parent", plan)).toHaveCount(1);
     await page.setViewportSize({ width: 390, height: 750 });
     await expect(page.getByRole("link", { name: "Open Verify the release candidate" })).toBeVisible();
     await expect(lines.locator("path[data-from][d]")).toHaveCount(0);
+    await openBoardOptions(page);
     await toggle.click();
     await expect(lines).toHaveCount(0);
 });

@@ -16,6 +16,8 @@ The owner can create, list, and revoke named agent tokens on each project board.
 
 The original credential configured in `.env` remains scoped by `NAGARE_AGENT_PROJECT`. Restoring a database backup restores the managed tokens’ state at the time of the backup. Review restored credentials and revoke any that should no longer work.
 
+For activity recorded with a managed credential, the owner can match the token ID in **Changes**, under the board's project tools, to the ID beside the label in **Agent tokens**. Revoked credentials retain their IDs for attribution. Older events and activity from the original configured credential display the actor role.
+
 ## Card details
 
 Owners and agents can edit a card’s title, lane, description, and tags in an accessible project. Descriptions are stored as text and rendered as Markdown in the browser’s details panel. Tags are ordered labels. Supply the current card version and the fields to change. Details edits preserve rank, status age, and attention history.
@@ -54,11 +56,11 @@ Lane order is saved per project. A merge moves all active cards from one lane to
 
 ## Browse the project
 
-Open **Search** on the board to filter active cards by title, description, status, lane, tags, flags, and time since the last change. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** restores the whole board or the current lane.
+Open **Search** on the board to filter active cards by title. Open **More filters** for description, status, lane, tags, flags, and time since the last change. A card must satisfy every populated criterion, including all selected tags and flags. Within status or lane, any selected option matches. Collapsing Search keeps the filters applied. **Clear filters** is available beside the match count and inside Search.
 
 The app-wide **Requires attention** flag matches an open blocking attention request. **Focus** matches a card marked by the owner. A card can have both flags.
 
-**Project tools** opens the overview, changes, lane controls, and column colors. The search API and MCP tool still provide paginated literal text search for programmatic callers.
+**More → Project tools** opens the overview, changes, lane controls, and column colors. The search API and MCP tool provide paginated literal text search for programmatic callers.
 
 Changes lists recorded card and lane activity. The owner can open archived cards from the feed. Agents see a brief record when a card leaves the active board. To poll through MCP, use the saved event ID as `after` and follow `nextBefore` for the older pages. Save the first page’s `latestEventId` after reading all pages in that poll.
 
@@ -88,17 +90,17 @@ Use **Archive card** when you decide to abandon a card in Feedback. Resolve any 
 
 ## External IDs
 
-Provide an optional `externalId` when creating or importing a card, such as `github:example/repo#42`. It is case-sensitive, unique across active and archived cards in that project, and retains its exact value for the card’s lifetime. Find an active card by its exact external ID in Project tools. Use `get_card_by_external_id` over MCP to find an active or archived card.
+Provide an optional `externalId` when creating or importing a card, such as `github:example/repo#42`. It is case-sensitive, unique across active and archived cards in that project, and retains its exact value for the card’s lifetime. To find a card by its exact external ID over HTTP, send `GET /api/v1/projects/{project}/cards/by-external-id?externalId={externalId}`. The response can be an active or archived card. MCP callers can use `get_card_by_external_id` with the `project` and `externalId` fields to find either an active or archived card.
 
 ## Project export and structured import
 
-Use **Export JSON** on a project board or `export_project` over MCP to get the complete project content in a versioned JSON file. It includes lane order, active and archived cards, timestamps, relationships, checklists, comments, attention history, and project activity. Credentials and operational receipts are excluded.
+Use **Export JSON** on a project board or `export_project` over MCP to get a versioned project snapshot for portability and reference. It includes lane order, active and archived cards, timestamps, relationships, checklists, comments, attention history, and project activity. Use the [PostgreSQL backup and recovery runbook](recovery.md) to recover the full instance, including managed credential state and recorded agent runs.
 
 Use **Import JSON** on a board to preview and import a document with a `cards` array. Use `import_structured_cards` over MCP. Each card needs a unique document-local `ref` and a `title`. Use `parentRef` and `prerequisites: [{ "ref": "another-card", "blocking": false }]` to link cards in the same batch, including references to later entries. Prerequisites default to blocking. Supply a workflow `status`, or use `completed: true` to initialize historical work as Done. Initializing a card in Release requires the owner. Later transitions follow the regular workflow.
 
 Import supports descriptions, tags, lanes, external IDs, archived cards, and checklists with checked values and nesting. Browser and MCP input also accept checklist items with `children`. The HTTP format uses a flat array in preorder with a `depth` for each item. Batches are atomic and accept up to 500 cards, 5,000 prerequisite links, and 100 checklist items per card within a 1 MiB card request. For larger MCP batches, pass the JSON as `source` to avoid the tool’s structured argument limit. A retry with the same request ID and card data returns the original receipt.
 
-Import recreates cards and their relationships from an export’s `cards` array. Project history in the export remains available for reference. Import initializes new card IDs, timestamps, and activity.
+Import recreates cards and relationships from an export’s `cards` array with new card IDs, timestamps, and activity. The exported comments, attention history, and project activity remain available for reference in the JSON file. Large exports can exceed the batch limits. Every parent and prerequisite reference must resolve within its import batch.
 
 ## Markdown import
 
@@ -125,6 +127,8 @@ With a project token, use `events/list` to discover topics, then `events/stream`
 
 Omitting the cursor starts at the current end of the project log. To include existing work, establish the cursor first and read the current board. Save the returned cursor after processing each batch, including empty filtered pages. Drain `hasMore` before waiting. For push, `notifications/events/active` confirms the stream is running and provides the initial cursor. Save subsequent cursors from event and heartbeat notifications as you consume them. Resume with the same project, topic and filters, and deduplicate by event ID on retries. Access is checked on each read, including while a push subscription is idle.
 
+The gateway allows eight concurrent event streams per credential across board events and MCP push. An idle MCP push stream checks the project log once per second. Close streams you no longer need. If the gateway returns HTTP 429, wait for the `Retry-After` delay and retry with your saved cursor when a slot is free. Polling and ordinary tools remain available.
+
 Events contain identifiers, actor role, activity kind, time and available status information. Use `get_card` or `list_comments` to read current content. Check the latest card version before calling `start_card`. Watch `card.status_changed` for owner moves to `releasing` and recheck the card before starting a release. The Feedback-to-Ready notification also works through `card.ready`. Read the owner’s latest comments before starting the fixes.
 
 HTTP clients can read the same underlying records in project order at `GET /api/v1/projects/{project}/changes`. Omit `after` to get an empty page with the current cursor, pass `after=0` for retained history, or pass the previous HTTP cursor as `after` to continue. Pages contain up to 50 records. Keep these numeric cursors separate from MCP subscription cursors. Readiness and unblocking records begin with version 0.5.0.
@@ -133,7 +137,11 @@ HTTP clients can read the same underlying records in project order at `GET /api/
 
 The browser opens one authenticated Server-Sent Events stream through the gateway. The gateway checks project access with the Blood service and sends change notifications after Blood confirms a write. Browser and agent writes use the existing HTTP and MCP interfaces. The browser fetches current data from the JSON API when a notification arrives.
 
-The browser reloads accessible boards on reconnect and when the page becomes visible. While the tab is visible, it also reconciles every 30 seconds to recover changes whose notifications were missed. Board snapshots reconcile by card ID and version. A fresh snapshot can change a sibling card's rank without incrementing its version. The board keeps its selection, collapsed lanes, and scroll container during updates.
+Browser sessions and direct owner-token requests share the owner credential's event-stream quota. Ordinary API relays and MCP backend requests have a 15-second upstream deadline, including the response body. The gateway stops waiting when the client disconnects. Health and event authorization use shorter deadlines. A timed-out write may already have committed. Verify the current state before retrying and reuse the original request ID when the operation supports it.
+
+On connect, reconnect, visibility changes, and every 30 seconds in a visible tab, Nagare refreshes the project list, full snapshots for the open board or archive, and attention counts for background projects. **Needs you** loads all accessible boards to show the actual questions and blockers. Live notifications update the affected project. The browser combines nearby refreshes, allows one request per snapshot at a time, and follows a request with another read when a later notification arrives during it.
+
+Board snapshots reconcile by card ID and version. A fresh snapshot can change a sibling card's rank without incrementing its version. The board keeps its selection, collapsed lanes, and scroll container during updates.
 
 ## Local rollout checks
 

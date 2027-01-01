@@ -16,23 +16,21 @@ make open
 
 Keep the gateway published on `127.0.0.1` and keep the generated tokens private. Local sign-in uses the literal loopback URL and requires access to the machine’s Docker socket. Run the board directly on loopback, without a proxy or tunnel.
 
-Use `make down` to stop without deleting your data. PostgreSQL uses a named Docker volume. To export a database backup while Nagare is running, run `docker compose exec -T db pg_dump -U nagare -d nagare -Fc > nagare.dump`. Keep the backup somewhere separate from the worktree.
-
-Back up the database before upgrading. Run `make up` with the newer code to apply its forward migrations to the existing volume.
+Use `make down` to stop without deleting your data. PostgreSQL uses a named Docker volume. Follow the [backup and recovery runbook](docs/recovery.md) to create a private dump and verify that it restores before upgrading. Run `make up` with the newer code to apply its forward migrations to the existing volume.
 
 ## Use the board
 
-Use **Import / export** on a project board to preview a Markdown backlog, import structured JSON, or download the project and its history. Open a card to edit its details, link prerequisites and subtasks, manage checklist items, or read and add comments. Handle questions in **Needs you**. Archive individual cards from their details, and use **Archive** on the project board to read their history or restore them.
+Open **More** on a project board for **Import Markdown**, **Import JSON**, and **Export JSON**. Open a card to edit its details, link prerequisites and subtasks, manage checklist items, or read and add comments. Handle questions in **Needs you**. Archive individual cards from their details, and use **More → Archive** to read their history or restore them.
 
 Bookmark the browser address when a board or card is open, or choose **Copy link** in a card’s details. Card links use the card ID, so the same link opens the card after a move or archive. Sign in to Nagare to open a saved link.
 
-Open **Search** on the board to find cards. Use **Project tools** for the project overview, recent changes, and lane controls. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent, or subtask. Drag cards to move or reorder them, or use **Move card** in the details header. The header icons open confirmations for merging, splitting, and archiving cards.
+Open **Search** on the board to find cards. Choose **More filters → Tags** to find cards with every selected tag. To tag a card, open **Edit details**, enter one tag per line in **Tags**, and choose **Save details**. Use **More → Project tools** for the project overview, recent changes, and lane controls. Use **Edit details** to rename a card or change its lane. Choose **Link card** to add a prerequisite, parent, or subtask. Drag cards to move or reorder them, or use **Move card** in the details header. The header icons open confirmations for merging, splitting, and archiving cards.
 
 Agents put finished work in **Feedback**. As the owner, return it to **Ready** with a note for the agent, move it to **Release** to approve the project’s release procedure, or move it straight to **Done** if a release is unnecessary. To abandon a card in Feedback, use **Archive card**.
 
-Turn on **Relationship lines** beside **Project tools** to see arrows between visible cards. Solid arrows point from blocking prerequisites to dependent cards, dashed arrows show advisory prerequisites, and dotted arrows point from parents to subtasks. Open a card to highlight its connections. Expand a collapsed lane or status to see its arrows. Lines start off and the browser remembers your choice.
+Turn on **More → Relationship lines** to see arrows between visible cards. Solid arrows point from blocking prerequisites to dependent cards, dashed arrows show advisory prerequisites, and dotted arrows point from parents to subtasks. Open a card to highlight its connections. Expand a collapsed lane or status to see its arrows. Lines start off and the browser remembers your choice.
 
-Choose **Project tools → Column colors** to set a color for each status on the current board. The color appears in the column header and tints its cards. The browser saves these choices for that board. Use **Reset column colors** to restore the defaults.
+Choose **More → Project tools → Column colors** to set a color for each status on the current board. The color appears in the column header and tints its cards. The browser saves these choices for that board. Use **Reset column colors** to restore the defaults.
 
 Open the **Owner** menu and choose **Appearance** to set **System**, **Light**, or **Dark**. Nagare remembers the choice in this browser.
 
@@ -155,7 +153,8 @@ If your client lacks [MCP Events support](https://modelcontextprotocol.io/extens
 
 ## Development
 
-- `make check` runs the agent launcher, Blood, gateway, and UI checks inside containers. It exercises the API contract, MCP, browser workflows, persistence, and database outage recovery in an isolated Compose project.
+- `make check-fast` runs the agent launcher, Blood, gateway, and UI static, type, and unit checks inside containers without starting Compose.
+- `make check` runs those same checks, then exercises the API contract, MCP, browser workflows, persistence, database outage recovery, and a populated database upgrade in an isolated Compose project.
 - `make logs` shows the local stack logs.
 - The [OpenAPI contract](openapi/nagare.yaml) describes the HTTP interface. See the [workflow notes](docs/workflow.md) for pilot boundaries and live updates.
 
@@ -171,6 +170,8 @@ make check
 
 Replace the example subnets with ranges that are free on your machine. Both variables need a non-empty value to enable the override.
 
-Blood is pinned to 0.0.28 in the [workspace](server/workspace.blood) and [Dockerfile](Dockerfile). The Docker build verifies the checksum of the [MIT-licensed installer](docker/blood/LICENSE) originally vendored from Aleph for Blood 0.0.23. Nagare uses Blood’s built-in `crypto.Unaudited` and `tls.Unaudited` providers for local PostgreSQL connections. [Blood warns against production use](https://github.com/anomalyco/blood/releases/tag/v0.0.28) of these providers.
+The [Security scans workflow](.github/workflows/security.yml) runs a redacted Git history scan on pull requests and pushes to `master`. Weekly and manual runs audit the production dependencies in the web and gateway npm lockfiles and scan the API, gateway, and PostgreSQL runtime images. The advisory jobs report known findings and fail on high or critical severity. The Blood package lock records upstream commits and content hashes.
 
-For upgrades, review the release migrations, update both pins, run `blood pkg update` in the toolchain container to refresh `server/package.lock`, and run `make check`.
+Blood is pinned to 0.0.28 in the [workspace](server/workspace.blood) and [Dockerfile](Dockerfile). The Docker build verifies the checksum of the [MIT-licensed installer](docker/blood/LICENSE) originally vendored from Aleph for Blood 0.0.23. The installer also verifies the Linux compiler archive against the [digests committed in Nagare](docker/blood/compiler.sha256) before it unpacks or executes it. Nagare uses Blood’s built-in `crypto.Unaudited` and `tls.Unaudited` providers for local PostgreSQL connections. [Blood warns against production use](https://github.com/anomalyco/blood/releases/tag/v0.0.28) of these providers.
+
+For upgrades, review the release migrations and verify each Linux compiler archive against the release's published SHA-256 digest. Update the version in the workspace and Dockerfile and record the two verified digests, then run `blood pkg update` in the toolchain container to refresh `server/package.lock` and run `make check`.

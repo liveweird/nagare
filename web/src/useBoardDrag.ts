@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import type { Card, Status } from "./types";
 
 const CARD_DRAG_TYPE = "application/x-nagare-card";
@@ -55,12 +55,16 @@ export function useBoardDrag(
   const dragged = useRef<Card | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const source = dragged.current;
     if (!source) return;
-    // Refreshes can remove the dragged tile or invalidate the visible marker.
-    if (!stillAtSource(cards, source)) dragged.current = null;
-    setHover(null);
+    if (!stillAtSource(cards, source)) {
+      dragged.current = null;
+      setHover(null);
+      return;
+    }
+    // A snapshot can change rank placement even when the status move remains valid.
+    setHover((previous) => previous && "status" in previous && previous.element.isConnected ? previous : null);
   }, [cards]);
 
   function stopDragging() {

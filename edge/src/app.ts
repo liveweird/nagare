@@ -4,20 +4,25 @@ import { createMcpExpressApp } from "@modelcontextprotocol/express";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { localhostAllowedOrigins } from "@modelcontextprotocol/server";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { BackendClient, BackendError } from "./backend.js";
+import { BackendClient, BackendError, UPSTREAM_TIMEOUT_MS } from "./backend.js";
 import { BROWSER_SESSION_PATH, browserSessionRequested, type BrowserSessions } from "./browser-sessions.js";
 import { BoardEventHub, type BoardInvalidation } from "./events.js";
 import { createNagareMcpHandler } from "./mcp.js";
+import { StreamQuota } from "./stream-quota.js";
 
 export interface EdgeConfig {
   apiOrigin: string;
   webRoot: string;
   fetchImpl?: typeof fetch;
   browserSessions?: BrowserSessions;
+  upstreamTimeoutMs?: number;
+  maxStreamsPerCredential?: number;
 }
 
 export function createApp(config: EdgeConfig) {
   const fetchImpl = config.fetchImpl ?? fetch;
+  const upstreamTimeoutMs = config.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const streams = new StreamQuota(config.maxStreamsPerCredential ?? 8);
   const app = createMcpExpressApp({
     host: "0.0.0.0",
     allowedHosts: ["localhost", "127.0.0.1", "::1"],
@@ -30,7 +35,7 @@ export function createApp(config: EdgeConfig) {
   });
   const publish = (invalidation: BoardInvalidation) => eventHub.publish(invalidation);
   const backend = new BackendClient(config.apiOrigin, "", fetchImpl, publish);
-  const mcpHandler = createNagareMcpHandler(config.apiOrigin, fetchImpl, publish);
+  const mcpHandler = createNagareMcpHandler(config.apiOrigin, fetchImpl, publish, upstreamTimeoutMs);
   const nodeMcpHandler = toNodeHandler(mcpHandler);
 
   app.use((_request, response, next) => {
@@ -68,8 +73,16 @@ export function createApp(config: EdgeConfig) {
     });
   });
 
-  app.all("/mcp", requireAgentSession(config.apiOrigin, fetchImpl), (request, response) => {
-    void nodeMcpHandler(request, response, request.body);
+  app.all("/mcp", requireAgentSession(config.apiOrigin, fetchImpl), async (request, response) => {
+    if (request.method === "POST" && isMcpStream(request.body) &&
+      !streams.reserve(request.header("authorization") ?? "", response)) return;
+    try {
+      await nodeMcpHandler(request, response, request.body);
+    } catch {
+      if (response.destroyed || response.writableEnded) return;
+      if (response.headersSent) response.destroy();
+      else upstreamFailure(response, 502);
+    }
   });
 
   app.all(BROWSER_SESSION_PATH, (request, response) => {
@@ -102,7 +115,7 @@ export function createApp(config: EdgeConfig) {
       response.once("close", () => session.removeEventListener("abort", disconnect));
     }
     try {
-      await eventHub.subscribe(authorization ?? "", response);
+      await eventHub.subscribe(authorization ?? "", response, () => streams.reserve(authorization ?? "", response));
     } catch (error) {
       if (response.destroyed || response.writableEnded) return;
       if (error instanceof BackendError) {
@@ -110,12 +123,7 @@ export function createApp(config: EdgeConfig) {
         response.status(error.status).type("application/problem+json").json(error.body);
         return;
       }
-      response.status(502).type("application/problem+json").json({
-        type: "about:blank",
-        title: "Bad Gateway",
-        status: 502,
-        detail: session === undefined && error instanceof Error ? error.message : "The Nagare API could not be reached",
-      });
+      upstreamFailure(response, 502);
     }
   });
 
@@ -123,6 +131,11 @@ export function createApp(config: EdgeConfig) {
     const credentials = apiCredentials(config.browserSessions, request, response);
     if (credentials === undefined) return;
     const { authorization, session } = credentials;
+    const disconnected = watchDisconnect(response);
+    const deadline = AbortSignal.timeout(upstreamTimeoutMs);
+    const signal = AbortSignal.any(session === undefined
+      ? [disconnected.signal, deadline]
+      : [disconnected.signal, deadline, session]);
     try {
       const body = request.body === undefined ? undefined : JSON.stringify(request.body);
       const accept = request.header("accept");
@@ -131,19 +144,20 @@ export function createApp(config: EdgeConfig) {
         ...(authorization === undefined ? {} : { authorization }),
         ...(accept === undefined ? {} : { accept }),
         ...(body === undefined ? {} : { body, contentType: "application/json" }),
+        signal,
       });
+      const bytes = Buffer.from(await upstream.arrayBuffer());
+      signal.throwIfAborted();
       response.status(upstream.status);
       upstream.headers.forEach((value, name) => response.setHeader(name, value));
       if (session !== undefined) response.setHeader("Cache-Control", "no-store");
-      const bytes = Buffer.from(await upstream.arrayBuffer());
       response.send(bytes);
-    } catch (error) {
-      response.status(502).type("application/problem+json").json({
-        type: "about:blank",
-        title: "Bad Gateway",
-        status: 502,
-        detail: session === undefined && error instanceof Error ? error.message : "The Nagare API could not be reached",
-      });
+    } catch {
+      if (response.destroyed || response.writableEnded) return;
+      if (session?.aborted) response.destroy();
+      else upstreamFailure(response, deadline.aborted ? 504 : 502);
+    } finally {
+      disconnected.stop();
     }
   });
 
@@ -169,6 +183,7 @@ export function createApp(config: EdgeConfig) {
     close: () => closePromise ??= (async () => {
       config.browserSessions?.close();
       eventHub.close();
+      streams.close();
       await mcpHandler.close();
     })(),
   };
@@ -190,14 +205,18 @@ function requireAgentSession(apiOrigin: string, fetchImpl: typeof fetch) {
       invalidMcpToken(response);
       return;
     }
+    const disconnected = watchDisconnect(response);
     try {
-      const session = await new BackendClient(apiOrigin, authorization, fetchImpl).session(AbortSignal.timeout(5_000));
+      const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(5_000)]);
+      const session = await new BackendClient(apiOrigin, authorization, fetchImpl).session(signal);
+      if (response.destroyed || response.writableEnded) return;
       if (session.actor !== "agent" || typeof session.project !== "string") {
         invalidMcpToken(response);
         return;
       }
       next();
     } catch (error) {
+      if (response.destroyed || response.writableEnded) return;
       if (error instanceof BackendError && error.status === 401) {
         invalidMcpToken(response);
         return;
@@ -208,8 +227,33 @@ function requireAgentSession(apiOrigin: string, fetchImpl: typeof fetch) {
         status: 502,
         detail: "The Nagare API could not validate the MCP credential",
       });
+    } finally {
+      disconnected.stop();
     }
   };
+}
+
+function watchDisconnect(response: Response) {
+  const disconnected = new AbortController();
+  const onClose = () => disconnected.abort();
+  if (response.destroyed || response.writableEnded) onClose();
+  else response.once("close", onClose);
+  return { signal: disconnected.signal, stop: () => { response.off("close", onClose); } };
+}
+
+function isMcpStream(body: unknown): boolean {
+  if (typeof body !== "object" || body === null || !("method" in body)) return false;
+  return body.method === "events/stream" || body.method === "subscriptions/listen";
+}
+
+function upstreamFailure(response: Response, status: 502 | 504): void {
+  response.setHeader("Cache-Control", "no-store");
+  response.status(status).type("application/problem+json").json({
+    type: "about:blank",
+    title: status === 504 ? "Gateway Timeout" : "Bad Gateway",
+    status,
+    detail: status === 504 ? "The Nagare API did not respond in time" : "The Nagare API could not be reached",
+  });
 }
 
 function invalidMcpToken(response: Response): void {

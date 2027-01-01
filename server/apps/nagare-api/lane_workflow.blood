@@ -80,7 +80,7 @@ pub fn reorder_lanes_handler(principal: Principal, req: http.Request) -> http.Re
         .Some(text) => .Some(clean_single_line(text, 80) ?? return bad_request("The destination lane is invalid")),
         .None => .None,
     }
-    run_lane_action(project, principal.actor, body.expected_revision, .Reorder(lane, before))?
+    run_lane_action(project, principal, body.expected_revision, .Reorder(lane, before))?
 }
 
 pub fn merge_lanes_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -90,7 +90,7 @@ pub fn merge_lanes_handler(principal: Principal, req: http.Request) -> http.Resp
     let .Some(source) = clean_single_line(body.source, 80) else { return bad_request("The source lane is invalid") }
     let .Some(target) = clean_single_line(body.target, 80) else { return bad_request("The target lane is invalid") }
     if source == target { return bad_request("Choose two different lanes") }
-    run_lane_action(project, principal.actor, body.expected_revision, .Merge(source, target))?
+    run_lane_action(project, principal, body.expected_revision, .Merge(source, target))?
 }
 
 pub fn split_lane_handler(principal: Principal, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -105,12 +105,12 @@ pub fn split_lane_handler(principal: Principal, req: http.Request) -> http.Respo
         let .Some(id) = positive_decimal_id(value) else { return bad_request("A selected card id is invalid") }
         ids.push(id)
     }
-    run_lane_action(project, principal.actor, body.expected_revision, .Split(source, lane, ids))?
+    run_lane_action(project, principal, body.expected_revision, .Split(source, lane, ids))?
 }
 
-priv fn run_lane_action(project: str, actor: Actor, expected: str, action: LaneAction) -> http.Response needs { sql.Db } fails { sql.Error } {
+priv fn run_lane_action(project: str, principal: Principal, expected: str, action: LaneAction) -> http.Response needs { sql.Db } fails { sql.Error } {
     let revision: i64 = if expected == "0" { 0 } else { positive_decimal_id(expected) ?? return bad_request("The project revision is invalid") }
-    match change_lanes(project, actor, revision, action)? {
+    match change_lanes(project, principal, revision, action)? {
         .Updated(layout) => http.Response.json(200, layout),
         .MissingProject => not_found("No such project"),
         .Stale => conflict("stale-lanes", "The project changed. Reload its lanes and try again."),
@@ -119,7 +119,7 @@ priv fn run_lane_action(project: str, actor: Actor, expected: str, action: LaneA
     }
 }
 
-priv fn change_lanes(project: str, actor: Actor, revision: i64, action: LaneAction) -> LaneResult needs { sql.Db } fails { sql.Error } {
+priv fn change_lanes(project: str, principal: Principal, revision: i64, action: LaneAction) -> LaneResult needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> LaneResult {
         let .Some(pid) = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")? else { return .MissingProject }
         let current = tx.query_one<LaneLayoutRow>(layout_query(project))?
@@ -171,10 +171,11 @@ priv fn change_lanes(project: str, actor: Actor, revision: i64, action: LaneActi
         }
         let saved = std.json.encode(event.lanes)
         let _ = tx.exec(sql"UPDATE projects SET lane_order = CAST($saved AS jsonb) WHERE id = $pid")?
-        let by = actor_name(actor)
+        let by = actor_name(principal.actor)
+        let agent_token_id = principal.agent_token_id
         let kind = event.kind
         let detail = event.detail
-        let new_revision: i64 = tx.scalar<i64>(sql"INSERT INTO card_events (project_id, kind, actor, detail) VALUES ($pid, $kind, $by, $detail) RETURNING id")?
+        let new_revision: i64 = tx.scalar<i64>(sql"INSERT INTO card_events (project_id, kind, actor, detail, agent_token_id) VALUES ($pid, $kind, $by, $detail, $agent_token_id) RETURNING id")?
         .Updated(LaneLayout { lanes: event.lanes, revision: "${new_revision}" })
     })?
 }

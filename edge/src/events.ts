@@ -11,6 +11,7 @@ interface Subscription {
   pendingProjects: boolean;
   flushing: boolean;
   response: Response;
+  disconnected: AbortSignal;
   heartbeat: NodeJS.Timeout;
 }
 
@@ -29,26 +30,25 @@ export class BoardEventHub {
     this.#authorize = authorize;
   }
 
-  async subscribe(authorization: string, response: Response): Promise<void> {
+  async subscribe(authorization: string, response: Response, admit: () => boolean): Promise<void> {
     if (this.#closed) {
       response.destroy();
       return;
     }
     const disconnected = new AbortController();
-    const onClose = () => disconnected.abort();
-    response.once("close", onClose);
+    response.once("close", () => disconnected.abort());
     this.#pendingResponses.add(response);
     let projects: Set<string>;
     try {
       projects = await this.#authorized(authorization, disconnected.signal);
     } finally {
-      response.off("close", onClose);
       this.#pendingResponses.delete(response);
     }
     if (this.#closed || response.destroyed || response.writableEnded) {
       response.destroy();
       return;
     }
+    if (!admit()) return;
     response.status(200).set({
       "Cache-Control": "no-cache, no-store, no-transform",
       Connection: "keep-alive",
@@ -64,6 +64,7 @@ export class BoardEventHub {
       pendingProjects: false,
       flushing: false,
       response,
+      disconnected: disconnected.signal,
       heartbeat: setInterval(() => this.#write(subscription, ": keepalive\n\n"), HEARTBEAT_MS),
     };
     this.#subscriptions.add(subscription);
@@ -105,7 +106,7 @@ export class BoardEventHub {
         subscription.pendingProjects = false;
         subscription.pendingBoards.clear();
 
-        const authorized = await this.#authorized(subscription.authorization);
+        const authorized = await this.#authorized(subscription.authorization, subscription.disconnected);
         if (!this.#subscriptions.has(subscription)) return;
         if (!sameSet(subscription.projects, authorized)) {
           if (!this.#write(subscription, "event: projects\ndata: {}\n\n")) return;
