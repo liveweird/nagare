@@ -947,6 +947,10 @@ test("a crowded lane's card pile can collapse independently and follows live ran
     const link = (name) => board.getByRole("link", { name: `Open ${name}`, exact: true });
     const collapse = board.getByRole("button", { name: "Collapse Ready cards in Delivery", exact: true });
     const expand = board.getByRole("button", { name: "Show 2 more cards in Ready, Delivery", exact: true });
+    const cardFontSize = await link("Ready front").evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+    const collapseFontSize = await collapse.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+    expect(collapseFontSize).toBeLessThan(cardFontSize);
+    expect((await collapse.boundingBox()).height).toBeGreaterThanOrEqual(24);
     await collapse.press("Enter");
     await expect(expand).toBeFocused();
     await expect(expand).toHaveAttribute("aria-expanded", "false");
