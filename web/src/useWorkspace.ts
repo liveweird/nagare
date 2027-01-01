@@ -46,7 +46,7 @@ export function useWorkspace(api: NagareApi | null) {
       if (requestSequences.current[slug] !== sequence) return;
       setBoards((current) => ({
         ...current,
-        [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, board, false),
+        [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, board),
       }));
       setBoardReads((current) => current[slug]?.received && !current[slug].error
         ? current : { ...current, [slug]: { received: true } });
@@ -67,7 +67,7 @@ export function useWorkspace(api: NagareApi | null) {
     try {
       const archive = await api.archive(slug);
       if (archiveRequestSequences.current[slug] !== sequence) return;
-      setArchives((current) => ({ ...current, [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, archive, false) }));
+      setArchives((current) => ({ ...current, [slug]: reconcileBoard(current[slug] ?? EMPTY_BOARD, archive) }));
       setError(null);
     } catch (reason) {
       if (archiveRequestSequences.current[slug] === sequence) setError(errorMessage(reason));

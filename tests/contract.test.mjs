@@ -1095,6 +1095,66 @@ test("only the owner can archive, merge away, or restore a card in Feedback", as
     assert.equal(restored.archivedAt, null);
 });
 
+test("move and reorder use valid placement anchors and preserve sibling versions", async () => {
+    const { params, token, create } = await workflowFixture("rank-placement", "Rank placement");
+    const outside = await workflowFixture("rank-placement-outside", "Other project ranks");
+    const subject = await create("Place this card", "Planning");
+    const wrongStatus = await create("Stay in New", "Planning");
+    const status = "accepted";
+    const move = (card, options = {}, scope = params) => call("POST", cardPath + "/move", {
+        token: owner, params: { ...scope, id: card.id }, body: { expectedVersion: card.version, status, ...options },
+    });
+    const reorder = (card, options = {}) => call("POST", cardPath + "/reorder", {
+        token, params: { ...params, id: card.id }, body: { expectedVersion: card.version, ...options },
+    });
+    const anchor = await move(await create("Destination anchor", "Delivery"));
+    const sibling = await move(await create("Destination sibling", "Support"));
+    const archived = await move(await create("Archived anchor", "Delivery"));
+    await call("POST", cardPath + "/archive", {
+        token: owner, params: { ...params, id: archived.id }, body: { expectedVersion: archived.version },
+    });
+    const foreign = await move(await outside.create("Other project anchor", "Delivery"), {}, outside.params);
+    const changes = projectPath + "/changes";
+    const { cursor } = await call("GET", changes, { token, params });
+    const currentRanks = async () => (await call("GET", projectPath + "/board", { token, params })).cards
+        .filter(card => card.status === status).map(({ id, rank, version }) => ({ id, rank, version }));
+    const rank = (card, value = card.rank) => ({ id: card.id, rank: value, version: card.version });
+
+    const moved = await move(subject, { beforeCardId: anchor.id });
+    assert.equal(moved.version, subject.version + 1);
+    assert.deepEqual(await currentRanks(), [rank(moved, 1), rank(anchor, 2), rank(sibling, 3)]);
+    const reordered = await reorder(moved, { beforeCardId: sibling.id });
+    assert.equal(reordered.version, moved.version + 1);
+    assert.equal(reordered.statusSince, moved.statusSince);
+    assert.deepEqual(await currentRanks(), [rank(anchor, 2), rank(reordered, 3), rank(sibling, 4)]);
+    const appended = await reorder(reordered);
+    const alreadyLast = await reorder(appended);
+    assert.equal(alreadyLast.rank, appended.rank);
+    assert.equal(alreadyLast.version, appended.version + 1);
+    assert.equal(alreadyLast.statusSince, moved.statusSince);
+
+    for (const [action, fields] of [["move", { status }], ["reorder", {}]]) {
+        for (const beforeCardId of [alreadyLast.id, wrongStatus.id, archived.id, foreign.id]) {
+            const conflict = await call("POST", cardPath + "/" + action, {
+                token: owner, params: { ...params, id: alreadyLast.id }, status: 409,
+                body: { expectedVersion: alreadyLast.version, beforeCardId, ...fields },
+            });
+            assert.equal(conflict.type, "urn:nagare:problem:placement-changed");
+        }
+    }
+
+    assert.deepEqual(await currentRanks(), [rank(anchor, 2), rank(sibling, 4), rank(alreadyLast, 5)]);
+    const savedArchive = await call("GET", cardPath, { token: owner, params: { ...params, id: archived.id } });
+    assert.equal(savedArchive.rank, archived.rank);
+    const { events } = await call("GET", changes, { token, params, query: { after: cursor } });
+    assert.deepEqual(events.map(({ kind, actor, cardId, fromStatus, status }) => [kind, actor, cardId, fromStatus, status]), [
+        ["moved", "owner", subject.id, "new", status],
+        ["moved", "agent", subject.id, status, status],
+        ["moved", "agent", subject.id, status, status],
+        ["moved", "agent", subject.id, status, status],
+    ]);
+});
+
 test("scoped agents edit, reorder, merge, split, and browse cards with retained history", async () => {
     const { params, token, create } = await workflowFixture("card-workflow-check", "Card workflow check");
     const destination = await create("Review the delivery", "Planning", { description: "Check the 50% target", tags: ["delivery"] });

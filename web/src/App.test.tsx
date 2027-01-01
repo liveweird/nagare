@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { mergeLocalCard, reconcileBoard } from "./boardSnapshot";
+import { mergeLocalCard } from "./boardSnapshot";
 import type { Card } from "./types";
 
 const waitingCard: Card = {
@@ -136,9 +136,6 @@ describe("Nagare board handoff", () => {
     expect(within(activity.getByRole("list", { name: "Token breakdown" })).getByText("Claude Code")).toBeInTheDocument();
     const delayedEdit = { ...card, version: card.version + 1, focused: true, agentUsage: [], agentUsageByClient: [] };
     expect(mergeLocalCard({ cards: [card] }, delayedEdit).cards[0]).toMatchObject({
-      focused: true, agentUsage, agentUsageByClient,
-    });
-    expect(reconcileBoard({ cards: [delayedEdit] }, { cards: [card] }, true).cards[0]).toMatchObject({
       focused: true, agentUsage, agentUsageByClient,
     });
     stream?.close();

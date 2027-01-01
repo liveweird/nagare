@@ -153,24 +153,6 @@ export interface ProjectOverview {
   activityCursor: string | null;
 }
 
-export interface CardSearchResult {
-  id: CardId;
-  title: string;
-  lane: string;
-  status: Status;
-  rank: number;
-  version: number;
-  needsAttention: boolean;
-  blocked: boolean;
-  commentCount: number;
-  updatedAt: string;
-}
-
-export interface CardsPage {
-  cards: CardSearchResult[];
-  nextBefore: string | null;
-}
-
 export interface ActivityEvent {
   id: string;
   cardId: CardId | null;

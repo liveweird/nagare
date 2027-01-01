@@ -327,6 +327,18 @@ pub enum MoveCard {
     Restricted(MoveRestriction), InvalidFeedback, FeedbackBlocked, PrerequisiteBlocked,
 }
 
+// Call under the project lock. Only active cards in the destination status share these ranks.
+priv fn reserve_card_rank(mut tx: sql.Tx, pid: i64, id: i64, status: str, before: Option<i64>) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let .Some(before_id) = before else {
+        return .Some(tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND id <> $id AND archived_at IS NULL")?)
+    }
+    if before_id == id { return .None }
+    let before_rank: Option<i64> = tx.scalar_opt<i64>(sql"SELECT rank FROM cards WHERE project_id = $pid AND id = $before_id AND status = $status AND archived_at IS NULL")?
+    let .Some(anchor_rank) = before_rank else { return .None }
+    let _ = tx.exec(sql"UPDATE cards SET rank = rank + 1 WHERE project_id = $pid AND status = $status AND rank >= $anchor_rank AND archived_at IS NULL")?
+    .Some(anchor_rank)
+}
+
 pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_status: Option<str>, before: Option<i64>, feedback: Option<str>, actor: Actor, _now: i64) -> MoveCard needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> MoveCard {
         let project_id: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM projects WHERE slug = $project FOR UPDATE")?
@@ -343,16 +355,7 @@ pub fn move_card(project: str, id: i64, target: str, expected: i64, expected_sta
             let blocked: bool = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM card_prerequisites AS link JOIN cards AS pre ON pre.id = link.prerequisite_id WHERE link.card_id = $id AND link.blocking AND pre.status <> 'done')")?
             if blocked { return .PrerequisiteBlocked }
         }
-        let rank: i64 = match before {
-            .Some(before_id) => {
-                if before_id == id { return .BeforeMissing }
-                let before_rank: Option<i64> = tx.scalar_opt<i64>(sql"SELECT rank FROM cards WHERE project_id = $pid AND id = $before_id AND status = $target AND archived_at IS NULL")?
-                let .Some(found) = before_rank else { return .BeforeMissing }
-                let _ = tx.exec(sql"UPDATE cards SET rank = rank + 1 WHERE project_id = $pid AND status = $target AND rank >= $found AND archived_at IS NULL")?
-                found
-            },
-            .None => tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $target AND id <> $id AND archived_at IS NULL")?,
-        }
+        let .Some(rank) = reserve_card_rank(mut tx, pid, id, target, before)? else { return .BeforeMissing }
         let changed_count = tx.exec(sql"UPDATE cards SET status_since = CASE WHEN status <> $target THEN CURRENT_TIMESTAMP ELSE status_since END, status = $target, rank = $rank, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $id AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
         let by = actor_name(actor)
@@ -381,16 +384,7 @@ pub fn reorder_card(project: str, id: i64, expected: i64, before: Option<i64>, a
         let .Some(card) = current else { return .CardMissing }
         if card.version != expected { return .Stale }
         let status = card.status.clone()
-        let rank: i64 = match before {
-            .Some(before_id) => {
-                if before_id == id { return .BeforeMissing }
-                let before_rank: Option<i64> = tx.scalar_opt<i64>(sql"SELECT rank FROM cards WHERE project_id = $pid AND id = $before_id AND status = $status AND archived_at IS NULL")?
-                let .Some(found) = before_rank else { return .BeforeMissing }
-                let _ = tx.exec(sql"UPDATE cards SET rank = rank + 1 WHERE project_id = $pid AND status = $status AND rank >= $found AND archived_at IS NULL")?
-                found
-            },
-            .None => tx.scalar<i64>(sql"SELECT COALESCE(MAX(rank), 0) + 1 FROM cards WHERE project_id = $pid AND status = $status AND id <> $id AND archived_at IS NULL")?,
-        }
+        let .Some(rank) = reserve_card_rank(mut tx, pid, id, status, before)? else { return .BeforeMissing }
         let changed_count = tx.exec(sql"UPDATE cards SET rank = $rank, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE project_id = $pid AND id = $id AND status = $status AND archived_at IS NULL")?
         if changed_count == 0 { return .CardMissing }
         let by = actor_name(actor)

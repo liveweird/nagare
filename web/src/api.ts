@@ -1,4 +1,4 @@
-import type { ActivityPage, AgentToken, Board, Card, CardComment, CardId, CardStatusVisit, CardsPage, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
+import type { ActivityPage, AgentToken, Board, Card, CardComment, CardId, CardStatusVisit, CommentsPage, ImportCandidate, ImportPreview, LanesState, Project, ProjectOverview, Status, StructuredImportCard } from "./types";
 
 interface ProblemDetails {
   detail?: string;
@@ -219,13 +219,6 @@ export class NagareApi {
 
   overview(project: string): Promise<ProjectOverview> {
     return this.request(`/api/v1/projects/${encodeURIComponent(project)}/overview`);
-  }
-
-  searchCards(project: string, filters: { q?: string; status?: Status; lane?: string; tag?: string; before?: string; limit?: number }): Promise<CardsPage> {
-    const query = new URLSearchParams();
-    for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== "") query.set(key, String(value));
-    const suffix = query.size ? `?${query}` : "";
-    return this.request(`/api/v1/projects/${encodeURIComponent(project)}/cards${suffix}`);
   }
 
   activity(project: string, filters: { after?: string; before?: string; limit?: number } = {}): Promise<ActivityPage> {

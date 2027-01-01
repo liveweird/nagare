@@ -32,25 +32,13 @@ export function mergeExistingCard(board: Board, card: Card): Board {
   return board.cards.some((candidate) => candidate.id === card.id) ? mergeLocalCard(board, card) : board;
 }
 
-export function reconcileBoard(current: Board, incoming: Board, preserveLocal: boolean): Board {
+export function reconcileBoard(current: Board, incoming: Board): Board {
   const localCards = new Map(current.cards.map((card) => [card.id, card]));
   const cards = new Map(incoming.cards.map((card) => {
     const local = localCards.get(card.id);
-    if (!local) return [card.id, { ...card, commentCount: cardCommentCount(card) }] as const;
-    const winner = preserveLocal && local.version > card.version ? local : card;
-    return [card.id, {
-      ...mergeCommentMetadata(winner, local, card),
-      agentRun: card.agentRun,
-      agentUsage: card.agentUsage,
-      agentUsageByClient: card.agentUsageByClient,
-    }] as const;
+    return [card.id, local ? mergeCommentMetadata(card, local, card) : { ...card, commentCount: cardCommentCount(card) }] as const;
   }));
-  if (!preserveLocal) return { cards: Array.from(cards.values()), ...(incoming.lanes ? { lanes: incoming.lanes } : {}) };
-  for (const card of current.cards) {
-    if (!cards.has(card.id)) cards.set(card.id, card);
-  }
-  const lanes = incoming.lanes ?? current.lanes;
-  return { cards: Array.from(cards.values()), ...(lanes ? { lanes } : {}) };
+  return { cards: Array.from(cards.values()), ...(incoming.lanes ? { lanes: incoming.lanes } : {}) };
 }
 
 export function orderedBoardLanes(board: Board): string[] {
