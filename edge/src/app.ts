@@ -45,25 +45,27 @@ export function createApp(config: EdgeConfig) {
   app.use(requireSameLoopbackOrigin);
 
   app.get("/healthz", async (_request, response) => {
+    response.setHeader("Cache-Control", "no-store");
     try {
       const upstream = await fetchImpl(new URL("/healthz", config.apiOrigin), {
         headers: { accept: "application/json" },
         redirect: "manual",
         signal: AbortSignal.timeout(1_500),
       });
-      const body = await upstream.text();
-      if (!upstream.ok) throw new Error(`Nagare API health check returned HTTP ${upstream.status}`);
-      const health = JSON.parse(body) as { status?: unknown };
-      if (health.status !== "ok") throw new Error("Nagare API health check returned an unexpected response");
-      response.json({ status: "ok" });
-    } catch (error) {
-      response.status(503).type("application/problem+json").json({
-        type: "about:blank",
-        title: "Service Unavailable",
-        status: 503,
-        detail: error instanceof Error ? error.message : "The Nagare API is not ready",
-      });
+      const health = await upstream.json() as { status?: unknown } | null;
+      if (upstream.ok && health?.status === "ok") {
+        response.json({ status: "ok" });
+        return;
+      }
+    } catch {
+      // The public response is the same if the backend times out or returns invalid JSON.
     }
+    response.status(503).type("application/problem+json").json({
+      type: "about:blank",
+      title: "Service Unavailable",
+      status: 503,
+      detail: "The Nagare API is not ready",
+    });
   });
 
   app.all("/mcp", requireAgentSession(config.apiOrigin, fetchImpl), (request, response) => {

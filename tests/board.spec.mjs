@@ -136,6 +136,178 @@ test("local sign-in and refresh work in WebKit on HTTP loopback", async () => {
     }
 });
 
+test("the first board read shows progress and retry, and a failed refresh preserves cards", async ({ page, request }) => {
+    const board = { slug: "browser-board-loading", name: "Board loading check" };
+    const projectUrl = `${origin}/api/v1/projects/${board.slug}`;
+    const title = "Keep the loaded board visible";
+    expect((await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board })).status()).toBe(201);
+    expect((await request.post(projectUrl + "/cards", { headers: ownerHeaders, data: { title } })).status()).toBe(201);
+
+    const initial = Promise.withResolvers();
+    let failReads = true;
+    let slowRetry;
+    await page.route(projectUrl + "/board", async (route) => {
+        const failThisRead = failReads;
+        const delay = slowRetry;
+        await initial.promise;
+        if (failThisRead) {
+            await route.fulfill({ status: 503, json: { title: "Board unavailable", detail: "Try again shortly." } });
+        } else {
+            await delay?.promise;
+            await route.continue();
+        }
+    });
+    try {
+        await openOwnerBoard(page, `${origin}/boards/${board.slug}`);
+        await expect(page.getByText("Loading board…", { exact: true })).toBeVisible();
+        await expect(page.getByText(/^0 cards/)).toHaveCount(0);
+    } finally { initial.resolve(); }
+
+    await expect(page.getByRole("alert").filter({ hasText: "Could not load this board" })).toBeVisible();
+    failReads = false;
+    await page.getByRole("button", { name: "Retry loading board" }).click();
+    const card = page.getByRole("link", { name: `Open ${title}`, exact: true });
+    await expect(card).toBeVisible();
+
+    failReads = true;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByRole("alert").filter({ hasText: "Could not refresh this board" })).toBeVisible();
+    await expect(card).toBeVisible();
+    failReads = false;
+    await page.getByRole("button", { name: "Retry refresh" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Could not refresh this board" })).toHaveCount(0);
+    await expect(card).toBeVisible();
+
+    failReads = true;
+    await openInbox(page);
+    await expect(page.getByRole("alert").filter({ hasText: "Some questions may be missing" })).toBeVisible();
+    slowRetry = Promise.withResolvers();
+    failReads = false;
+    const retry = page.getByRole("button", { name: "Retry failed boards" });
+    try {
+        await retry.click();
+        await expect(retry).toBeDisabled();
+        await expect(page.getByRole("alert").filter({ hasText: "Some questions may be missing" })).toBeVisible();
+        await expect(page.getByText("No work is waiting for your attention.")).toHaveCount(0);
+    } finally { slowRetry.resolve(); }
+    await expect(page.getByRole("alert").filter({ hasText: "Some questions may be missing" })).toHaveCount(0);
+});
+
+async function seedNarrowBoard(request, engine) {
+    const board = { slug: `browser-narrow-quality-${engine}`, name: `Narrow board ${engine}` };
+    const projectUrl = `${origin}/api/v1/projects/${board.slug}`;
+    expect((await request.post(`${origin}/api/v1/projects`, { headers: ownerHeaders, data: board })).status()).toBe(201);
+    const cards = ["Delivery", "Design"].flatMap((lane) => Array.from({ length: 6 }, (_, index) => ({
+        ref: `${lane}-${index}`, lane, title: `${lane} task ${index + 1}`, status: "new",
+    })));
+    cards.push({ ref: "accepted", lane: "Delivery", title: "Accepted work", status: "accepted" });
+    const imported = await request.post(projectUrl + "/imports/structured", {
+        headers: ownerHeaders, data: { requestId: board.slug, cards },
+    });
+    expect(imported.status()).toBe(201);
+    return board;
+}
+
+async function verifyNarrowBoard(page, board) {
+    await page.setViewportSize({ width: 390, height: 700 });
+    await openOwnerBoard(page, `${origin}/boards/${board.slug}`);
+    const status = page.getByRole("combobox", { name: "Status", exact: true });
+    const deliveryCard = page.getByRole("link", { name: "Open Delivery task 1", exact: true });
+    await expect(status).toHaveValue("new");
+    await expect(deliveryCard).toBeVisible();
+    await status.selectOption("ready");
+    await expect(page.getByText("No cards in Ready.", { exact: true })).toBeVisible();
+    await expect(deliveryCard).toBeHidden();
+    await page.setViewportSize({ width: 960, height: 740 });
+    await page.setViewportSize({ width: 390, height: 700 });
+    await expect(status).toHaveValue("ready");
+    await status.selectOption("new");
+
+    const search = page.getByRole("button", { name: "Search", exact: true });
+    await search.click();
+    const filters = page.getByRole("region", { name: "Board search filters" });
+    const searchTitle = filters.getByRole("searchbox", { name: "Title" });
+    await expect(searchTitle).toBeFocused();
+    await searchTitle.fill("Delivery task 1");
+    await expect(page.getByText("1 of 13 cards match")).toBeVisible();
+    await filters.getByRole("button", { name: "Clear filters" }).click();
+    await searchTitle.press("Escape");
+    await expect(search).toBeFocused();
+
+    await deliveryCard.press("Enter");
+    const details = page.getByRole("dialog", { name: "Delivery task 1", exact: true });
+    await expect(details).toBeVisible();
+    const move = details.getByRole("button", { name: "Move card", exact: true });
+    await move.press("Enter");
+    await expect(details.getByRole("combobox", { name: "Status", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(move).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(details).toHaveCount(0);
+    await expect(deliveryCard).toBeFocused();
+
+    const scroller = page.getByRole("region", { name: `${board.name} Kanban board` });
+    const sticky = scroller.locator(".swimlane-headings");
+    const lane = scroller.getByRole("link", { name: "Design", exact: true });
+    const firstDesignCard = scroller.getByRole("link", { name: "Open Design task 1", exact: true });
+    const scrollPosition = (await lane.boundingBox()).y - (await sticky.boundingBox()).y - 10;
+    await scroller.evaluate((element, top) => { element.scrollTop = top; }, scrollPosition);
+    await firstDesignCard.evaluate((element) => element.focus({ preventScroll: true }));
+    await page.keyboard.press("Shift+Tab");
+    await expect(lane).toBeFocused();
+    await expect.poll(async () => {
+        const linkRect = await lane.boundingBox();
+        const stickyRect = await sticky.boundingBox();
+        return linkRect.y >= stickyRect.y + stickyRect.height - 1;
+    }).toBe(true);
+
+    const trigger = page.getByRole("button", { name: "Expand navigation" });
+    await trigger.press("Enter");
+    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    const close = drawer.getByRole("button", { name: "Close navigation" });
+    await expect(close).toBeFocused();
+    expect(await page.locator("main").evaluate((element) => element.inert)).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect(drawer.getByRole("button", { name: "Needs you" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(await page.locator("main").evaluate((element) => element.inert)).toBe(false);
+    await trigger.click();
+    await drawer.getByRole("button", { name: "New project" }).click();
+    await expect(drawer.getByRole("textbox", { name: "Name" })).toBeFocused();
+    await drawer.getByRole("textbox", { name: "Name" }).fill(board.name);
+    await drawer.getByRole("textbox", { name: "Slug" }).fill(board.slug);
+    await drawer.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(drawer.getByRole("alert")).toBeVisible();
+    await drawer.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.mouse.click(375, 350);
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await trigger.click();
+    await page.getByRole("button", { name: "Project tools" }).click();
+    const tools = page.getByRole("dialog", { name: `${board.name} tools` });
+    await expect(tools).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 700 });
+    await expect(drawer).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(tools).toHaveCount(0);
+}
+
+test("a narrow board opens on work and keeps keyboard focus reachable", async ({ page, request }) => {
+    await verifyNarrowBoard(page, await seedNarrowBoard(request, "chromium"));
+});
+
+test("narrow board navigation and sticky focus also work in WebKit", async ({ request }) => {
+    const board = await seedNarrowBoard(request, "webkit");
+    const browser = await webkit.launch();
+    try {
+        await verifyNarrowBoard(await browser.newPage(), board);
+    } finally { await browser.close(); }
+});
+
 test("board and task links survive history navigation, reload, and a fresh sign-in", async ({ page, context, request }) => {
     const board = { slug: "zz-bookmark-board", name: "Bookmark check" };
     const cardTitle = "Reopen a saved task";
