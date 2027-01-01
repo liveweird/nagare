@@ -16,9 +16,7 @@ make open
 
 Keep the gateway published on `127.0.0.1` and keep the generated tokens private. Local sign-in uses the literal loopback URL and requires access to the machine’s Docker socket. Run the board directly on loopback, without a proxy or tunnel.
 
-Use `make down` to stop without deleting your data. PostgreSQL uses a named Docker volume. To export a database backup while Nagare is running, run `docker compose exec -T db pg_dump -U nagare -d nagare -Fc > nagare.dump`. Keep the backup somewhere separate from the worktree.
-
-Back up the database before upgrading. Run `make up` with the newer code to apply its forward migrations to the existing volume.
+Use `make down` to stop without deleting your data. PostgreSQL uses a named Docker volume. Follow the [backup and recovery runbook](docs/recovery.md) to create a private dump and verify that it restores before upgrading. Run `make up` with the newer code to apply its forward migrations to the existing volume.
 
 ## Use the board
 

@@ -92,13 +92,13 @@ Provide an optional `externalId` when creating or importing a card, such as `git
 
 ## Project export and structured import
 
-Use **Export JSON** on a project board or `export_project` over MCP to get the complete project content in a versioned JSON file. It includes lane order, active and archived cards, timestamps, relationships, checklists, comments, attention history, and project activity. Credentials and operational receipts are excluded.
+Use **Export JSON** on a project board or `export_project` over MCP to get a versioned project snapshot for portability and reference. It includes lane order, active and archived cards, timestamps, relationships, checklists, comments, attention history, and project activity. Use the [PostgreSQL backup and recovery runbook](recovery.md) to recover the full instance, including managed credential state and recorded agent runs.
 
 Use **Import JSON** on a board to preview and import a document with a `cards` array. Use `import_structured_cards` over MCP. Each card needs a unique document-local `ref` and a `title`. Use `parentRef` and `prerequisites: [{ "ref": "another-card", "blocking": false }]` to link cards in the same batch, including references to later entries. Prerequisites default to blocking. Supply a workflow `status`, or use `completed: true` to initialize historical work as Done. Initializing a card in Release requires the owner. Later transitions follow the regular workflow.
 
 Import supports descriptions, tags, lanes, external IDs, archived cards, and checklists with checked values and nesting. Browser and MCP input also accept checklist items with `children`. The HTTP format uses a flat array in preorder with a `depth` for each item. Batches are atomic and accept up to 500 cards, 5,000 prerequisite links, and 100 checklist items per card within a 1 MiB card request. For larger MCP batches, pass the JSON as `source` to avoid the tool’s structured argument limit. A retry with the same request ID and card data returns the original receipt.
 
-Import recreates cards and their relationships from an export’s `cards` array. Project history in the export remains available for reference. Import initializes new card IDs, timestamps, and activity.
+Import recreates cards and relationships from an export’s `cards` array with new card IDs, timestamps, and activity. The exported comments, attention history, and project activity remain available for reference in the JSON file. Large exports can exceed the batch limits. Every parent and prerequisite reference must resolve within its import batch.
 
 ## Markdown import
 
