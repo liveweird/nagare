@@ -2,7 +2,8 @@ import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, mergeLocalCard, reconcileBoard } from "./App";
+import { App } from "./App";
+import { mergeLocalCard, reconcileBoard } from "./boardSnapshot";
 import type { Card } from "./types";
 
 const waitingCard: Card = {
